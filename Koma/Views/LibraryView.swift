@@ -156,7 +156,7 @@ struct LibraryView: View {
 
     private var seriesGrid: some View {
         LazyVGrid(
-            columns: [GridItem(.adaptive(minimum: settings.gridDensity.minItemWidth, maximum: 260), spacing: 22)],
+            columns: [GridItem(.adaptive(minimum: settings.gridDensity.minItemWidth, maximum: 260), spacing: 22, alignment: .top)],
             spacing: 26
         ) {
             ForEach(seriesStacks) { stack in
@@ -245,8 +245,8 @@ struct LibraryView: View {
                 Text(stack.title)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
-                    .lineLimit(2)
                     .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
 
                 Text(stack.unreadCount == 0 ? "Completed" : "\(stack.unreadCount) unread of \(stack.books.count)")
                     .font(.caption)
@@ -257,7 +257,7 @@ struct LibraryView: View {
 
     private func issuesGrid(_ items: [ComicBook]) -> some View {
         LazyVGrid(
-            columns: [GridItem(.adaptive(minimum: settings.gridDensity.minItemWidth, maximum: 260), spacing: 20)],
+            columns: [GridItem(.adaptive(minimum: settings.gridDensity.minItemWidth, maximum: 260), spacing: 20, alignment: .top)],
             spacing: 24
         ) {
             ForEach(items) { book in

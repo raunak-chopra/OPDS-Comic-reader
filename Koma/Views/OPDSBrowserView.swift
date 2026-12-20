@@ -200,7 +200,7 @@ struct OPDSBrowserView: View {
         return Group {
             if hasThumbnails {
                 LazyVGrid(
-                    columns: [GridItem(.adaptive(minimum: settings.gridDensity.minItemWidth, maximum: 240), spacing: 20)],
+                    columns: [GridItem(.adaptive(minimum: settings.gridDensity.minItemWidth, maximum: 240), spacing: 20, alignment: .top)],
                     spacing: 22
                 ) {
                     ForEach(navEntries) { entry in
@@ -225,8 +225,8 @@ struct OPDSBrowserView: View {
                                     Text(entry.title)
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(.primary)
-                                        .lineLimit(2)
                                         .multilineTextAlignment(.leading)
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
                             }
                             .buttonStyle(.plain)
@@ -235,7 +235,7 @@ struct OPDSBrowserView: View {
                 }
             } else {
                 LazyVGrid(
-                    columns: [GridItem(.adaptive(minimum: 260, maximum: 420), spacing: 14)],
+                    columns: [GridItem(.adaptive(minimum: 280), spacing: 14, alignment: .top)],
                     spacing: 14
                 ) {
                     ForEach(navEntries) { entry in
@@ -250,30 +250,34 @@ struct OPDSBrowserView: View {
                                     onOpenBook: onOpenBook
                                 )
                             } label: {
-                                HStack(spacing: 14) {
+                                HStack(alignment: .top, spacing: 14) {
                                     Image(systemName: iconName(for: entry.title))
                                         .font(.title3)
                                         .foregroundStyle(Color.accentColor)
                                         .frame(width: 40, height: 40)
                                         .background(Color.accentColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                    VStack(alignment: .leading, spacing: 2) {
+                                    VStack(alignment: .leading, spacing: 3) {
                                         Text(entry.title)
                                             .font(.headline)
                                             .foregroundStyle(.primary)
-                                            .lineLimit(1)
+                                            .multilineTextAlignment(.leading)
+                                            .fixedSize(horizontal: false, vertical: true)
                                         if !entry.summary.isEmpty {
                                             Text(entry.summary)
                                                 .font(.caption)
                                                 .foregroundStyle(.secondary)
-                                                .lineLimit(1)
+                                                .multilineTextAlignment(.leading)
+                                                .fixedSize(horizontal: false, vertical: true)
                                         }
                                     }
-                                    Spacer()
+                                    Spacer(minLength: 8)
                                     Image(systemName: "chevron.right")
                                         .font(.caption.weight(.semibold))
                                         .foregroundStyle(.tertiary)
+                                        .padding(.top, 12)
                                 }
                                 .padding(14)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                                 .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                             }
                             .buttonStyle(.plain)
@@ -286,7 +290,7 @@ struct OPDSBrowserView: View {
 
     private var booksGridSection: some View {
         LazyVGrid(
-            columns: [GridItem(.adaptive(minimum: settings.gridDensity.minItemWidth, maximum: 260), spacing: 20)],
+            columns: [GridItem(.adaptive(minimum: settings.gridDensity.minItemWidth, maximum: 260), spacing: 20, alignment: .top)],
             spacing: 24
         ) {
             ForEach(bookEntries) { entry in
@@ -353,8 +357,8 @@ struct OPDSBrowserView: View {
                             Text(entry.title)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.primary)
-                                .lineLimit(2)
                                 .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
 
                             if let count = entry.pageCount {
                                 Text("\(count) pages")
