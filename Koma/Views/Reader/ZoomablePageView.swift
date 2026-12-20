@@ -33,6 +33,8 @@ struct ZoomableSpreadView: UIViewRepresentable {
         scrollView.showsVerticalScrollIndicator = false
         scrollView.backgroundColor = backgroundColor
         scrollView.contentInsetAdjustmentBehavior = .never
+        // Prevent SwiftUI's RTL environment from double-flipping our manually ordered left/right spread images.
+        scrollView.semanticContentAttribute = .forceLeftToRight
 
         let container = UIView()
         container.backgroundColor = .clear
@@ -44,6 +46,7 @@ struct ZoomableSpreadView: UIViewRepresentable {
         stack.alignment = .center
         stack.distribution = .fillEqually
         stack.spacing = 0
+        stack.semanticContentAttribute = .forceLeftToRight
         stack.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(stack)
 

@@ -172,10 +172,8 @@ struct LibraryView: View {
                     NavigationLink {
                         SeriesDetailView(
                             seriesTitle: stack.title,
-                            books: stack.books,
-                            credentialsProvider: credentials(for:),
-                            onOpenBook: onOpenBook,
-                            onDeleteBook: deleteBook
+                            isSinglesBucket: stack.title == "Singles" && stack.books.allSatisfy { $0.seriesTitle.isEmpty },
+                            onOpenBook: onOpenBook
                         )
                     } label: {
                         seriesStackCard(stack)
@@ -366,38 +364,97 @@ struct LibraryView: View {
 }
 
 private struct SeriesDetailView: View {
+    @Environment(\.modelContext) private var modelContext
+    @Query private var allBooks: [ComicBook]
+    @Query private var servers: [OPDSServer]
+
     let seriesTitle: String
-    let books: [ComicBook]
-    let credentialsProvider: (ComicBook) -> ServerCredentials?
+    let isSinglesBucket: Bool
     let onOpenBook: (ComicBook) -> Void
-    let onDeleteBook: (ComicBook) -> Void
 
     private let settings = ReaderSettings.shared
 
+    private var books: [ComicBook] {
+        allBooks
+            .filter { book in
+                isSinglesBucket ? book.seriesTitle.isEmpty : book.seriesTitle == seriesTitle
+            }
+            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    }
+
     var body: some View {
-        ScrollView {
-            LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: settings.gridDensity.minItemWidth, maximum: 260), spacing: 20)],
-                spacing: 24
-            ) {
-                ForEach(books) { book in
-                    Button {
-                        onOpenBook(book)
-                    } label: {
-                        ComicCardView(book: book, credentials: credentialsProvider(book))
-                    }
-                    .buttonStyle(.plain)
-                    .contextMenu {
-                        Button { onOpenBook(book) } label: { Label("Read", systemImage: "book.open") }
-                        Button(role: .destructive) { onDeleteBook(book) } label: {
-                            Label(book.isDownloaded ? "Delete Download" : "Remove", systemImage: "trash")
+        Group {
+            if books.isEmpty {
+                ContentUnavailableView(
+                    "No Issues Left",
+                    systemImage: "books.vertical",
+                    description: Text("All issues in this series have been removed.")
+                )
+            } else {
+                ScrollView {
+                    LazyVGrid(
+                        columns: [GridItem(.adaptive(minimum: settings.gridDensity.minItemWidth, maximum: 260), spacing: 20)],
+                        spacing: 24
+                    ) {
+                        ForEach(books) { book in
+                            Button {
+                                onOpenBook(book)
+                            } label: {
+                                ComicCardView(book: book, credentials: credentials(for: book))
+                            }
+                            .buttonStyle(.plain)
+                            .contextMenu {
+                                Button { onOpenBook(book) } label: { Label("Read", systemImage: "book.open") }
+                                if book.isCompleted {
+                                    Button {
+                                        book.isCompleted = false
+                                        book.currentPage = 0
+                                        try? modelContext.save()
+                                    } label: { Label("Mark as Unread", systemImage: "circle") }
+                                } else {
+                                    Button {
+                                        book.isCompleted = true
+                                        if book.totalPages > 0 { book.currentPage = book.totalPages - 1 }
+                                        try? modelContext.save()
+                                    } label: { Label("Mark as Completed", systemImage: "checkmark.circle") }
+                                }
+                                if book.currentPage > 0 {
+                                    Button {
+                                        book.currentPage = 0
+                                        book.isCompleted = false
+                                        try? modelContext.save()
+                                    } label: { Label("Reset Progress", systemImage: "arrow.counterclockwise") }
+                                }
+                                Divider()
+                                Button(role: .destructive) {
+                                    deleteBook(book)
+                                } label: {
+                                    Label(book.isDownloaded ? "Delete Download" : "Remove", systemImage: "trash")
+                                }
+                            }
                         }
                     }
+                    .padding(24)
                 }
             }
-            .padding(24)
         }
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle(seriesTitle)
+    }
+
+    private func deleteBook(_ book: ComicBook) {
+        if let fileURL = book.localFileURL {
+            try? FileManager.default.removeItem(at: fileURL)
+        }
+        if let coverURL = book.localCoverURL {
+            try? FileManager.default.removeItem(at: coverURL)
+        }
+        modelContext.delete(book)
+        try? modelContext.save()
+    }
+
+    private func credentials(for book: ComicBook) -> ServerCredentials? {
+        guard let sid = book.serverID, let server = servers.first(where: { $0.id == sid }) else { return nil }
+        return ServerCredentials(server: server)
     }
 }

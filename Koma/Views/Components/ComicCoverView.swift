@@ -64,12 +64,19 @@ struct ComicCoverImage: View {
     }
 
     private func loadCover() async {
-        if let localURL, let data = try? Data(contentsOf: localURL), let uiImg = UIImage(data: data) {
+        image = nil
+        if let localURL,
+           let uiImg = await Task.detached(priority: .userInitiated, operation: {
+               guard let data = try? Data(contentsOf: localURL) else { return nil as UIImage? }
+               return UIImage(data: data)
+           }).value {
+            guard !Task.isCancelled else { return }
             self.image = uiImg
             return
         }
         guard let remoteURL else { return }
         if let cached = await CoverImageCache.shared.image(for: remoteURL, credentials: credentials) {
+            guard !Task.isCancelled else { return }
             self.image = cached
         }
     }

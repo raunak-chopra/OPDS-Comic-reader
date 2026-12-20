@@ -143,6 +143,7 @@ final class DownloadManager {
     private let maxConcurrent = 2
     private var queue: [QueuedDownloadJob] = []
     private var runningTasks: [String: Task<Void, Never>] = [:]
+    private var runningJobIDs: [String: UUID] = [:]
 
     private init() {}
 
@@ -175,6 +176,7 @@ final class DownloadManager {
     func cancelDownload(remoteID: String) {
         runningTasks[remoteID]?.cancel()
         runningTasks[remoteID] = nil
+        runningJobIDs[remoteID] = nil
         queue.removeAll { $0.entry.id == remoteID }
         activeDownloads[remoteID] = nil
         pumpQueue()
@@ -193,6 +195,7 @@ final class DownloadManager {
             task.cancel()
         }
         runningTasks.removeAll()
+        runningJobIDs.removeAll()
         queue.removeAll()
         activeDownloads.removeAll()
     }
@@ -270,11 +273,16 @@ final class DownloadManager {
         let streamURL = entry.pageStreamLink?.resolvedTemplateString(relativeTo: job.feedBaseURL)
         let serverID = job.server.id
 
+        let jobID = UUID()
+        runningJobIDs[entry.id] = jobID
         activeDownloads[entry.id]?.state = .downloading(progress: 0.0)
 
         let task = Task {
             defer {
-                runningTasks[entry.id] = nil
+                if runningJobIDs[entry.id] == jobID {
+                    runningTasks[entry.id] = nil
+                    runningJobIDs[entry.id] = nil
+                }
                 pumpQueue()
             }
             let safeFileName = "\(UUID().uuidString).\(ext)"
@@ -287,6 +295,7 @@ final class DownloadManager {
                 let delegate = FileDownloadDelegate(destinationURL: destinationURL) { received, expected in
                     let frac = expected > 0 ? min(0.99, Double(received) / Double(expected)) : 0.25
                     Task { @MainActor in
+                        guard DownloadManager.shared.runningJobIDs[entryID] == jobID else { return }
                         DownloadManager.shared.activeDownloads[entryID]?.state = .downloading(progress: frac)
                         DownloadManager.shared.activeDownloads[entryID]?.bytesReceived = received
                         DownloadManager.shared.activeDownloads[entryID]?.totalBytes = max(expected, received)
@@ -319,7 +328,12 @@ final class DownloadManager {
                         try? FileManager.default.removeItem(at: oldURL)
                     }
                     existing.localFileName = safeFileName
-                    if let coverFileName { existing.localCoverFileName = coverFileName }
+                    if let coverFileName {
+                        if let oldCover = existing.localCoverURL {
+                            try? FileManager.default.removeItem(at: oldCover)
+                        }
+                        existing.localCoverFileName = coverFileName
+                    }
                     existing.fileSizeBytes = fileSize
                     if detectedPages > 0 { existing.totalPages = detectedPages }
                     existing.format = format
@@ -345,10 +359,12 @@ final class DownloadManager {
                 }
                 try? job.modelContext.save()
 
-                activeDownloads[entry.id] = nil
+                if runningJobIDs[entry.id] == jobID {
+                    activeDownloads[entry.id] = nil
+                }
             } catch {
                 try? FileManager.default.removeItem(at: destinationURL)
-                if !Task.isCancelled {
+                if !Task.isCancelled && runningJobIDs[entry.id] == jobID {
                     activeDownloads[entry.id]?.state = .failed(error.localizedDescription)
                 }
             }

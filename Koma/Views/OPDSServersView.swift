@@ -218,8 +218,7 @@ struct AddEditServerSheet: View {
     }
 
     private var resolvedPreviewURL: URL? {
-        let temp = OPDSServer(name: name, baseURLString: baseURLString, catalogPath: catalogPath)
-        return temp.catalogURL
+        OPDSServer.resolveCatalogURL(baseURLString: baseURLString, catalogPath: catalogPath)
     }
 
     private func testConnection() async {

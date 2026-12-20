@@ -52,10 +52,10 @@ enum ReaderColorFilter: String, Codable, CaseIterable, Identifiable {
     var id: String { rawValue }
     var shortLabel: String {
         switch self {
-        case .singlePage: return "Single"
-        case .doublePage: return "Spread"
-        case .guidedPanels: return "Panels"
-        case .verticalScroll: return "Scroll"
+        case .none: return "Off"
+        case .warmPaper: return "Warm"
+        case .invert: return "Invert"
+        case .highContrast: return "Contrast"
         }
     }
     var iconName: String {

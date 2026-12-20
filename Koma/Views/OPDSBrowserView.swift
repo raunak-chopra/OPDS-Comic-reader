@@ -24,12 +24,13 @@ struct OPDSBrowserView: View {
     private let downloadManager = DownloadManager.shared
     private let settings = ReaderSettings.shared
 
-    init(server: OPDSServer, feedURL: URL, title: String, onOpenBook: @escaping (ComicBook) -> Void) {
+    init(server: OPDSServer, feedURL: URL, title: String, inheritedSearchTemplate: String? = nil, onOpenBook: @escaping (ComicBook) -> Void) {
         self.server = server
         self.feedURL = feedURL
         self.title = title
         self.onOpenBook = onOpenBook
         self._currentBaseURL = State(initialValue: feedURL)
+        self._searchTemplate = State(initialValue: inheritedSearchTemplate)
     }
 
     private var credentials: ServerCredentials {
@@ -180,6 +181,7 @@ struct OPDSBrowserView: View {
                                     server: server,
                                     feedURL: targetURL,
                                     title: entry.title,
+                                    inheritedSearchTemplate: searchTemplate,
                                     onOpenBook: onOpenBook
                                 )
                             } label: {
@@ -214,6 +216,7 @@ struct OPDSBrowserView: View {
                                     server: server,
                                     feedURL: targetURL,
                                     title: entry.title,
+                                    inheritedSearchTemplate: searchTemplate,
                                     onOpenBook: onOpenBook
                                 )
                             } label: {
@@ -354,7 +357,8 @@ struct OPDSBrowserView: View {
             if reset {
                 entries = feed.entries
             } else {
-                entries.append(contentsOf: feed.entries)
+                let existingIDs = Set(entries.map(\.id))
+                entries.append(contentsOf: feed.entries.filter { !existingIDs.contains($0.id) })
             }
             nextPageURL = feed.nextPageURL
 
@@ -515,7 +519,7 @@ struct OPDSBookDetailSheet: View {
                         .padding(.vertical, 6)
                 }
                 .buttonStyle(.borderedProminent)
-            } else if entry.pageStreamLink != nil {
+            } else if entry.pageStreamLink != nil, (entry.pageCount ?? 0) > 0 {
                 Button {
                     let book = upsertStreamableBook()
                     onStreamNow(book)

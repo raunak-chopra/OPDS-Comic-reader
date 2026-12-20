@@ -22,6 +22,7 @@ struct ComicReaderView: View {
     @State private var loadError: String?
     @State private var currentPageIndex: Int = 0
     @State private var verticalScrollTarget: Int? = nil
+    @State private var verticalReaderReady = false
     @State private var widePageIndices: Set<Int> = []
     @State private var guidedPanels: [CGRect] = []
     @State private var guidedPanelIndex: Int = 0
@@ -29,6 +30,7 @@ struct ComicReaderView: View {
     @State private var guidedPageImage: UIImage?
     @State private var landOnLastPanelNext = false
     @State private var showHUD = true
+    @State private var hudHideTask: Task<Void, Never>? = nil
     @State private var showSettingsPopover = false
     @State private var showThumbnailsSheet = false
     @State private var screenBrightness: CGFloat = UIScreen.main.brightness
@@ -143,6 +145,8 @@ struct ComicReaderView: View {
             await openBook()
         }
         .onDisappear {
+            hudHideTask?.cancel()
+            hudHideTask = nil
             saveProgress(immediateSync: true)
         }
         .sheet(isPresented: $showThumbnailsSheet) {
@@ -151,6 +155,7 @@ struct ComicReaderView: View {
                     provider: provider,
                     currentPage: currentPageIndex,
                     onSelectPage: { idx in
+                        landOnLastPanelNext = false
                         currentPageIndex = idx
                         verticalScrollTarget = idx
                         showThumbnailsSheet = false
@@ -260,7 +265,7 @@ struct ComicReaderView: View {
                     onTapZone: { zone in
                         switch zone {
                         case .center:
-                            withAnimation(.easeInOut(duration: 0.2)) { showHUD.toggle() }
+                            toggleHUD()
                         case .left:
                             if effectiveDirection == .rightToLeft { stepGuidedForward() } else { stepGuidedBackward() }
                         case .right:
@@ -281,12 +286,14 @@ struct ComicReaderView: View {
 
     private func loadGuidedPage(provider: ComicPageProvider, index: Int) async {
         let img = await provider.pageImage(at: index)
+        guard !Task.isCancelled, index == currentPageIndex else { return }
         guidedPanels = []
         guidedPanelIndex = 0
         guidedShowFullPage = false
         guidedPageImage = img
         guard let img else { return }
         let detected = await PanelDetector.detectPanels(in: img, direction: effectiveDirection)
+        guard !Task.isCancelled, index == currentPageIndex else { return }
         guidedPanels = detected
         if landOnLastPanelNext && !detected.isEmpty {
             guidedPanelIndex = detected.count - 1
@@ -333,6 +340,8 @@ struct ComicReaderView: View {
                         VerticalPageCell(provider: provider, index: index)
                             .id(index)
                             .onAppear {
+                                // Ignore initial layout pass at index 0 before scrolling to the saved page.
+                                guard verticalReaderReady else { return }
                                 currentPageIndex = index
                                 provider.prefetch(around: index)
                                 saveProgress()
@@ -342,12 +351,20 @@ struct ComicReaderView: View {
             }
             .ignoresSafeArea()
             .onTapGesture {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    showHUD.toggle()
-                }
+                toggleHUD()
             }
             .onAppear {
-                proxy.scrollTo(currentPageIndex, anchor: .top)
+                verticalReaderReady = false
+                let target = currentPageIndex
+                DispatchQueue.main.async {
+                    proxy.scrollTo(target, anchor: .top)
+                    DispatchQueue.main.async {
+                        verticalReaderReady = true
+                    }
+                }
+            }
+            .onDisappear {
+                verticalReaderReady = false
             }
             .onChange(of: verticalScrollTarget) { _, target in
                 if let target {
@@ -420,9 +437,9 @@ struct ComicReaderView: View {
             VStack(spacing: 10) {
                 HStack(spacing: 14) {
                     Button {
+                        hudHideTask?.cancel()
                         landOnLastPanelNext = false
-                        stepBackward(by: 1)
-                        verticalScrollTarget = currentPageIndex
+                        stepBackwardHUD()
                     } label: {
                         Image(systemName: effectiveDirection == .rightToLeft ? "chevron.right" : "chevron.left")
                             .font(.headline)
@@ -436,6 +453,7 @@ struct ComicReaderView: View {
                             set: { newVal in
                                 let clamped = min(max(0, Int(round(newVal))), max(totalPages - 1, 0))
                                 if clamped != currentPageIndex {
+                                    hudHideTask?.cancel()
                                     landOnLastPanelNext = false
                                     currentPageIndex = clamped
                                     verticalScrollTarget = clamped
@@ -456,9 +474,9 @@ struct ComicReaderView: View {
                     .environment(\.layoutDirection, effectiveDirection == .rightToLeft ? .rightToLeft : .leftToRight)
 
                     Button {
+                        hudHideTask?.cancel()
                         landOnLastPanelNext = false
-                        stepForward(by: 1)
-                        verticalScrollTarget = currentPageIndex
+                        stepForwardHUD()
                     } label: {
                         Image(systemName: effectiveDirection == .rightToLeft ? "chevron.left" : "chevron.right")
                             .font(.headline)
@@ -574,7 +592,7 @@ struct ComicReaderView: View {
                         .foregroundStyle(.secondary)
                     Picker("Color Filter", selection: $settings.colorFilter) {
                         ForEach(ReaderColorFilter.allCases) { filter in
-                            Text(filter.rawValue).tag(filter)
+                            Text(filter.shortLabel).tag(filter)
                         }
                     }
                     .pickerStyle(.segmented)
@@ -643,14 +661,17 @@ struct ComicReaderView: View {
     // MARK: - Helpers
 
     private func openBook() async {
+        hudHideTask?.cancel()
         provider = nil
         loadError = nil
         widePageIndices = []
+        verticalReaderReady = false
         guidedPageImage = nil
         guidedPanels = []
         guidedPanelIndex = 0
         guidedShowFullPage = false
         landOnLastPanelNext = false
+        showHUD = true
         let snapshot = ComicPageProviderFactory.BookSourceSnapshot(
             localFileURL: book.localFileURL,
             isDownloaded: book.isDownloaded,
@@ -674,9 +695,11 @@ struct ComicReaderView: View {
             try? modelContext.save()
             loadedProvider.prefetch(around: startPage)
 
-            // Auto-hide HUD cleanly after 2.2s if user isn't in settings/thumbnails
-            Task {
+            // Auto-hide HUD cleanly after 2.2s unless user tapped, opened settings, or opened thumbnails
+            hudHideTask?.cancel()
+            hudHideTask = Task {
                 try? await Task.sleep(for: .milliseconds(2200))
+                guard !Task.isCancelled else { return }
                 if !showSettingsPopover && !showThumbnailsSheet && showHUD {
                     withAnimation(.easeInOut(duration: 0.25)) {
                         showHUD = false
@@ -718,26 +741,91 @@ struct ComicReaderView: View {
         }
     }
 
+    private func toggleHUD() {
+        hudHideTask?.cancel()
+        hudHideTask = nil
+        withAnimation(.easeInOut(duration: 0.2)) {
+            showHUD.toggle()
+        }
+    }
+
     private func handleTapZone(_ zone: TapZone, doubleSpread: Bool) {
-        let step = doubleSpread ? 2 : 1
         switch zone {
         case .center:
-            withAnimation(.easeInOut(duration: 0.2)) {
-                showHUD.toggle()
-            }
+            toggleHUD()
         case .left:
             if effectiveDirection == .rightToLeft {
-                stepForward(by: step)
+                stepSpreadForward(doubleSpread: doubleSpread)
             } else {
-                stepBackward(by: step)
+                stepSpreadBackward(doubleSpread: doubleSpread)
             }
         case .right:
             if effectiveDirection == .rightToLeft {
-                stepBackward(by: step)
+                stepSpreadBackward(doubleSpread: doubleSpread)
             } else {
-                stepForward(by: step)
+                stepSpreadForward(doubleSpread: doubleSpread)
             }
         }
+    }
+
+    private func isCurrentlyLandscape() -> Bool {
+        guard let windowScene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
+              let window = windowScene.windows.first(where: \.isKeyWindow) else {
+            return UIScreen.main.bounds.width > UIScreen.main.bounds.height
+        }
+        return window.bounds.width > window.bounds.height
+    }
+
+    private func stepForwardHUD() {
+        if settings.layout == .doublePage && isCurrentlyLandscape() {
+            stepSpreadForward(doubleSpread: true)
+        } else {
+            stepForward(by: 1)
+            verticalScrollTarget = currentPageIndex
+        }
+    }
+
+    private func stepBackwardHUD() {
+        if settings.layout == .doublePage && isCurrentlyLandscape() {
+            stepSpreadBackward(doubleSpread: true)
+        } else {
+            stepBackward(by: 1)
+            verticalScrollTarget = currentPageIndex
+        }
+    }
+
+    private func stepSpreadForward(doubleSpread: Bool) {
+        let spreads = buildSpreads(
+            totalPages: totalPages,
+            doubleSpread: doubleSpread,
+            widePages: settings.smartWidePageDetection ? widePageIndices : []
+        )
+        guard let currentSpread = spreadForPage(currentPageIndex, in: spreads),
+              let idx = spreads.firstIndex(of: currentSpread),
+              idx + 1 < spreads.count else { return }
+        let target = spreads[idx + 1].primaryIndex
+        withAnimation(.easeInOut(duration: 0.18)) {
+            currentPageIndex = target
+        }
+        provider?.prefetch(around: target)
+        saveProgress()
+    }
+
+    private func stepSpreadBackward(doubleSpread: Bool) {
+        let spreads = buildSpreads(
+            totalPages: totalPages,
+            doubleSpread: doubleSpread,
+            widePages: settings.smartWidePageDetection ? widePageIndices : []
+        )
+        guard let currentSpread = spreadForPage(currentPageIndex, in: spreads),
+              let idx = spreads.firstIndex(of: currentSpread),
+              idx > 0 else { return }
+        let target = spreads[idx - 1].primaryIndex
+        withAnimation(.easeInOut(duration: 0.18)) {
+            currentPageIndex = target
+        }
+        provider?.prefetch(around: target)
+        saveProgress()
     }
 
     private func stepForward(by delta: Int) {
@@ -868,12 +956,14 @@ private struct SpreadPageLoaderView: View {
         }
         .task(id: spread) {
             let first = await provider.pageImage(at: spread.primaryIndex)
+            guard !Task.isCancelled else { return }
             primaryImage = first
             if let first, isWide(first) {
                 onDetectWidePage(spread.primaryIndex)
             }
             if let sec = spread.secondaryIndex {
                 let second = await provider.pageImage(at: sec)
+                guard !Task.isCancelled else { return }
                 secondaryImage = second
                 if let second, isWide(second) {
                     onDetectWidePage(sec)

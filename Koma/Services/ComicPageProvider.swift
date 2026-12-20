@@ -40,6 +40,12 @@ enum ComicImageFilter {
         return supportedExtensions.contains(ext)
     }
 
+    static func estimatedBitmapBytes(for image: UIImage) -> Int {
+        let width = Int(image.size.width * image.scale)
+        let height = Int(image.size.height * image.scale)
+        return max(1, width * height * 4)
+    }
+
     static func downsample(data: Data, maxPixelSize: CGFloat) -> UIImage? {
         let options: [CFString: Any] = [kCGImageSourceShouldCache: false]
         guard let source = CGImageSourceCreateWithData(data as CFData, options as CFDictionary) else {
@@ -61,7 +67,8 @@ enum ComicImageFilter {
 // MARK: - CBZ / ZIP Page Provider
 
 final class CBZPageProvider: ComicPageProvider, @unchecked Sendable {
-    private let fileURL: URL
+    private let archive: ZIPFoundation.Archive
+    private let entriesByPath: [String: ZIPFoundation.Entry]
     private let entryPaths: [String]
     private let cache = NSCache<NSNumber, UIImage>()
     private let thumbCache = NSCache<NSNumber, UIImage>()
@@ -70,16 +77,23 @@ final class CBZPageProvider: ComicPageProvider, @unchecked Sendable {
     var pageCount: Int { entryPaths.count }
 
     init(fileURL: URL) throws {
-        self.fileURL = fileURL
         let archive = try ZIPFoundation.Archive(url: fileURL, accessMode: .read)
-        let paths = archive
+        let imageEntries = archive
             .filter { $0.type == .file && ComicImageFilter.isImagePath($0.path) }
-            .map { $0.path }
-            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-        guard !paths.isEmpty else { throw PageProviderError.emptyComic }
-        self.entryPaths = paths
-        cache.countLimit = 14
+            .sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+        guard !imageEntries.isEmpty else { throw PageProviderError.emptyComic }
+        self.archive = archive
+        self.entryPaths = imageEntries.map(\.path)
+        var map: [String: ZIPFoundation.Entry] = [:]
+        map.reserveCapacity(imageEntries.count)
+        for entry in imageEntries {
+            map[entry.path] = entry
+        }
+        self.entriesByPath = map
+        cache.countLimit = 10
+        cache.totalCostLimit = 160 * 1024 * 1024 // 160 MB decoded bitmap cap (safe on 4 GB iPad Air 4)
         thumbCache.countLimit = 80
+        thumbCache.totalCostLimit = 32 * 1024 * 1024
     }
 
     func pageImage(at index: Int) async -> UIImage? {
@@ -89,17 +103,16 @@ final class CBZPageProvider: ComicPageProvider, @unchecked Sendable {
             return cached
         }
         let path = entryPaths[index]
-        return await Task.detached(priority: .userInitiated) { [fileURL, cache, lock] in
+        guard let entry = entriesByPath[path] else { return nil }
+        return await Task.detached(priority: .userInitiated) { [archive, cache, lock] in
             lock.lock()
-            defer { lock.unlock() }
-            guard let archive = try? ZIPFoundation.Archive(url: fileURL, accessMode: .read),
-                  let entry = archive[path] else { return nil }
             var data = Data()
-            _ = try? archive.extract(entry) { chunk in
+            let result = try? archive.extract(entry) { chunk in
                 data.append(chunk)
             }
-            guard let image = UIImage(data: data) else { return nil }
-            cache.setObject(image, forKey: key)
+            lock.unlock()
+            guard result != nil, let image = UIImage(data: data) else { return nil }
+            cache.setObject(image, forKey: key, cost: ComicImageFilter.estimatedBitmapBytes(for: image))
             return image
         }.value
     }
@@ -111,17 +124,16 @@ final class CBZPageProvider: ComicPageProvider, @unchecked Sendable {
             return cached
         }
         let path = entryPaths[index]
-        return await Task.detached(priority: .utility) { [fileURL, thumbCache, lock] in
+        guard let entry = entriesByPath[path] else { return nil }
+        return await Task.detached(priority: .utility) { [archive, thumbCache, lock] in
             lock.lock()
-            defer { lock.unlock() }
-            guard let archive = try? ZIPFoundation.Archive(url: fileURL, accessMode: .read),
-                  let entry = archive[path] else { return nil }
             var data = Data()
-            _ = try? archive.extract(entry) { chunk in
+            let result = try? archive.extract(entry) { chunk in
                 data.append(chunk)
             }
-            guard let thumb = ComicImageFilter.downsample(data: data, maxPixelSize: maxPixelSize) else { return nil }
-            thumbCache.setObject(thumb, forKey: key)
+            lock.unlock()
+            guard result != nil, let thumb = ComicImageFilter.downsample(data: data, maxPixelSize: maxPixelSize) else { return nil }
+            thumbCache.setObject(thumb, forKey: key, cost: ComicImageFilter.estimatedBitmapBytes(for: thumb))
             return thumb
         }.value
     }
@@ -157,8 +169,10 @@ final class CBRPageProvider: ComicPageProvider, @unchecked Sendable {
         guard !entries.isEmpty else { throw PageProviderError.emptyComic }
         self.archive = archive
         self.imageEntries = entries
-        cache.countLimit = 14
+        cache.countLimit = 10
+        cache.totalCostLimit = 160 * 1024 * 1024
         thumbCache.countLimit = 80
+        thumbCache.totalCostLimit = 32 * 1024 * 1024
     }
 
     func pageImage(at index: Int) async -> UIImage? {
@@ -170,10 +184,11 @@ final class CBRPageProvider: ComicPageProvider, @unchecked Sendable {
         let entry = imageEntries[index]
         return await Task.detached(priority: .userInitiated) { [archive, cache, lock] in
             lock.lock()
-            defer { lock.unlock() }
-            guard let data = try? archive.extract(entry),
+            let extracted = try? archive.extract(entry)
+            lock.unlock()
+            guard let data = extracted,
                   let image = UIImage(data: data) else { return nil }
-            cache.setObject(image, forKey: key)
+            cache.setObject(image, forKey: key, cost: ComicImageFilter.estimatedBitmapBytes(for: image))
             return image
         }.value
     }
@@ -187,10 +202,11 @@ final class CBRPageProvider: ComicPageProvider, @unchecked Sendable {
         let entry = imageEntries[index]
         return await Task.detached(priority: .utility) { [archive, thumbCache, lock] in
             lock.lock()
-            defer { lock.unlock() }
-            guard let data = try? archive.extract(entry),
+            let extracted = try? archive.extract(entry)
+            lock.unlock()
+            guard let data = extracted,
                   let thumb = ComicImageFilter.downsample(data: data, maxPixelSize: maxPixelSize) else { return nil }
-            thumbCache.setObject(thumb, forKey: key)
+            thumbCache.setObject(thumb, forKey: key, cost: ComicImageFilter.estimatedBitmapBytes(for: thumb))
             return thumb
         }.value
     }
@@ -226,8 +242,10 @@ final class OPDSStreamPageProvider: ComicPageProvider, @unchecked Sendable {
         self.pageCount = pageCount
         self.credentials = credentials
         self.maxWidth = maxWidth
-        cache.countLimit = 20
+        cache.countLimit = 12
+        cache.totalCostLimit = 160 * 1024 * 1024
         thumbCache.countLimit = 80
+        thumbCache.totalCostLimit = 32 * 1024 * 1024
     }
 
     private func pageURL(for index: Int, width: Int?) -> URL? {
@@ -260,7 +278,7 @@ final class OPDSStreamPageProvider: ComicPageProvider, @unchecked Sendable {
         do {
             let data = try await OPDSClient.shared.fetchImageData(url: url, credentials: credentials)
             guard let image = UIImage(data: data) else { return nil }
-            cache.setObject(image, forKey: key)
+            cache.setObject(image, forKey: key, cost: ComicImageFilter.estimatedBitmapBytes(for: image))
             return image
         } catch {
             return nil
@@ -277,7 +295,7 @@ final class OPDSStreamPageProvider: ComicPageProvider, @unchecked Sendable {
         do {
             let data = try await OPDSClient.shared.fetchImageData(url: url, credentials: credentials)
             guard let image = ComicImageFilter.downsample(data: data, maxPixelSize: maxPixelSize) else { return nil }
-            thumbCache.setObject(image, forKey: key)
+            thumbCache.setObject(image, forKey: key, cost: ComicImageFilter.estimatedBitmapBytes(for: image))
             return image
         } catch {
             return nil

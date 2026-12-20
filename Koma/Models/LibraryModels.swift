@@ -26,18 +26,34 @@ final class OPDSServer {
 
     /// Full resolved OPDS catalog URL (auto-normalizes Komga root URLs).
     var catalogURL: URL? {
+        Self.resolveCatalogURL(baseURLString: baseURLString, catalogPath: catalogPath)
+    }
+
+    /// Pure URL builder so SwiftUI forms can preview/validate without allocating detached SwiftData `@Model` instances.
+    static func resolveCatalogURL(baseURLString: String, catalogPath: String) -> URL? {
         let trimmed = baseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let normalizedBase = trimmed.hasSuffix("/") ? String(trimmed.dropLast()) : trimmed
         let path = catalogPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let candidateString: String
         if path.isEmpty {
-            return URL(string: normalizedBase)
+            candidateString = normalizedBase
+        } else {
+            let normalizedPath = path.hasPrefix("/") ? path : "/\(path)"
+            if normalizedBase.lowercased().hasSuffix(normalizedPath.lowercased()) {
+                candidateString = normalizedBase
+            } else {
+                candidateString = normalizedBase + normalizedPath
+            }
         }
-        let normalizedPath = path.hasPrefix("/") ? path : "/\(path)"
-        if normalizedBase.lowercased().hasSuffix(normalizedPath.lowercased()) {
-            return URL(string: normalizedBase)
+        guard let url = URL(string: candidateString),
+              let scheme = url.scheme?.lowercased(),
+              (scheme == "http" || scheme == "https"),
+              let host = url.host,
+              !host.isEmpty else {
+            return nil
         }
-        return URL(string: normalizedBase + normalizedPath)
+        return url
     }
 
     init(
@@ -142,19 +158,19 @@ final class ComicBook {
         !isCompleted && (currentPage > 0 || lastReadAt != nil)
     }
 
-    static var comicsDirectory: URL {
+    static let comicsDirectory: URL = {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
         let dir = docs.appendingPathComponent("Comics", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
-    }
+    }()
 
-    static var coversDirectory: URL {
+    static let coversDirectory: URL = {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
         let dir = docs.appendingPathComponent("Covers", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
-    }
+    }()
 
     init(
         id: UUID = UUID(),
