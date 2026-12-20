@@ -373,6 +373,7 @@ private struct ComicBookContextMenu: View {
 }
 
 private struct SeriesDetailView: View {
+    @Environment(\.modelContext) private var modelContext
     @Query private var allBooks: [ComicBook]
     @Query private var servers: [OPDSServer]
 
@@ -380,6 +381,7 @@ private struct SeriesDetailView: View {
     let isSinglesBucket: Bool
     let onOpenBook: (ComicBook) -> Void
 
+    @State private var showingDeleteDownloadsAlert = false
     private let settings = ReaderSettings.shared
 
     private var books: [ComicBook] {
@@ -388,6 +390,14 @@ private struct SeriesDetailView: View {
                 isSinglesBucket ? book.seriesTitle.isEmpty : book.seriesTitle == seriesTitle
             }
             .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    }
+
+    private var downloadedBooks: [ComicBook] {
+        books.filter(\.isDownloaded)
+    }
+
+    private var downloadedBytes: Int64 {
+        downloadedBooks.reduce(0) { $0 + $1.fileSizeBytes }
     }
 
     var body: some View {
@@ -401,7 +411,7 @@ private struct SeriesDetailView: View {
             } else {
                 ScrollView {
                     LazyVGrid(
-                        columns: [GridItem(.adaptive(minimum: settings.gridDensity.minItemWidth, maximum: 260), spacing: 20)],
+                        columns: [GridItem(.adaptive(minimum: settings.gridDensity.minItemWidth, maximum: 260), spacing: 20, alignment: .top)],
                         spacing: 24
                     ) {
                         ForEach(books) { book in
@@ -422,6 +432,65 @@ private struct SeriesDetailView: View {
         }
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle(seriesTitle)
+        .toolbar {
+            if !books.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button {
+                            markAllCompleted(true)
+                        } label: {
+                            Label(isSinglesBucket ? "Mark All Read" : "Mark Series Read", systemImage: "checkmark.circle")
+                        }
+                        Button {
+                            markAllCompleted(false)
+                        } label: {
+                            Label(isSinglesBucket ? "Mark All Unread" : "Mark Series Unread", systemImage: "circle")
+                        }
+                        if !downloadedBooks.isEmpty {
+                            Divider()
+                            Button(role: .destructive) {
+                                showingDeleteDownloadsAlert = true
+                            } label: {
+                                Label(
+                                    "Delete Downloads (\(ByteCountFormatter.string(fromByteCount: downloadedBytes, countStyle: .file)))",
+                                    systemImage: "trash"
+                                )
+                            }
+                        }
+                    } label: {
+                        Label("Series Options", systemImage: "ellipsis.circle")
+                    }
+                }
+            }
+        }
+        .alert("Delete Series Downloads?", isPresented: $showingDeleteDownloadsAlert) {
+            Button("Delete Downloads", role: .destructive) {
+                deleteSeriesDownloads()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Frees \(ByteCountFormatter.string(fromByteCount: downloadedBytes, countStyle: .file)) by removing \(downloadedBooks.count) downloaded \(downloadedBooks.count == 1 ? "issue" : "issues"). Reading progress is kept for streamable books.")
+        }
+    }
+
+    private func markAllCompleted(_ completed: Bool) {
+        for book in books {
+            book.isCompleted = completed
+            if completed {
+                if book.totalPages > 0 { book.currentPage = book.totalPages - 1 }
+            } else {
+                book.currentPage = 0
+            }
+        }
+        do {
+            try modelContext.save()
+        } catch {
+            AppLogger.storage.error("Failed updating series completion: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    private func deleteSeriesDownloads() {
+        LibraryStorage.deleteDownloads(for: downloadedBooks, in: modelContext)
     }
 
     private func credentials(for book: ComicBook) -> ServerCredentials? {

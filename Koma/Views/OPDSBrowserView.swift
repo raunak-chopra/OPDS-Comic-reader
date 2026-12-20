@@ -183,10 +183,22 @@ struct OPDSBrowserView: View {
                 server: server,
                 existingBook: localBooks.first { $0.remoteID == entry.id },
                 onStreamNow: { book in
+                    StreamQueueCoordinator.shared.setQueue(
+                        entries: bookEntries,
+                        feedBaseURL: currentBaseURL,
+                        seriesTitle: title,
+                        serverID: server.id
+                    )
                     pendingBookToOpen = book
                     selectedBookEntry = nil
                 },
                 onOpenDownloaded: { book in
+                    StreamQueueCoordinator.shared.setQueue(
+                        entries: bookEntries,
+                        feedBaseURL: currentBaseURL,
+                        seriesTitle: title,
+                        serverID: server.id
+                    )
                     pendingBookToOpen = book
                     selectedBookEntry = nil
                 }

@@ -2,13 +2,19 @@ import SwiftUI
 import SwiftData
 
 struct SettingsView: View {
+    @Environment(\.modelContext) private var modelContext
     @Query private var books: [ComicBook]
     @State private var settings = ReaderSettings.shared
     @State private var coverCacheBytes: Int64 = 0
     @State private var showingClearAlert = false
+    @State private var showingDeleteDownloadsAlert = false
+
+    private var downloadedBooks: [ComicBook] {
+        books.filter { $0.isDownloaded }
+    }
 
     private var downloadedStorageBytes: Int64 {
-        books.filter { $0.isDownloaded }.reduce(0) { $0 + $1.fileSizeBytes }
+        downloadedBooks.reduce(0) { $0 + $1.fileSizeBytes }
     }
 
     var body: some View {
@@ -44,8 +50,15 @@ struct SettingsView: View {
                     }
                 }
 
+                Picker("Page Turn Style", selection: $settings.pageTurnStyle) {
+                    ForEach(PageTurnStyle.allCases) { style in
+                        Text(style.rawValue).tag(style)
+                    }
+                }
+
                 Toggle("First Page Solo in Spread Mode", isOn: $settings.coverPageSoloInDoubleMode)
                 Toggle("Smart Wide-Page Splash Detection", isOn: $settings.smartWidePageDetection)
+                Toggle("Center Spine Shadow on Spreads", isOn: $settings.showSpreadSpineShadow)
                 Toggle("Always Show Subtle Page Counter", isOn: $settings.showPageNumberOverlay)
             }
 
@@ -74,6 +87,10 @@ struct SettingsView: View {
             Section("Storage & Cache") {
                 LabeledContent("Downloaded Comics", value: formatBytes(downloadedStorageBytes))
                 LabeledContent("Cover Image Cache", value: formatBytes(coverCacheBytes))
+                Button("Delete All Downloads", role: .destructive) {
+                    showingDeleteDownloadsAlert = true
+                }
+                .disabled(downloadedBooks.isEmpty)
                 Button("Clear Cover Cache", role: .destructive) {
                     showingClearAlert = true
                 }
@@ -99,6 +116,18 @@ struct SettingsView: View {
         } message: {
             Text("Cached cover thumbnails will be re-downloaded from your OPDS server when needed.")
         }
+        .alert("Delete All Downloads?", isPresented: $showingDeleteDownloadsAlert) {
+            Button("Delete All", role: .destructive) {
+                deleteAllDownloads()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Frees \(formatBytes(downloadedStorageBytes)) by removing \(downloadedBooks.count) downloaded \(downloadedBooks.count == 1 ? "issue" : "issues"). Streamable books stay in your library with their reading progress.")
+        }
+    }
+
+    private func deleteAllDownloads() {
+        LibraryStorage.deleteDownloads(for: downloadedBooks, in: modelContext)
     }
 
     private func formatBytes(_ bytes: Int64) -> String {

@@ -1,4 +1,5 @@
 import Foundation
+import SwiftData
 import os
 
 /// Centralized structured logging for Koma (visible in Console.app when debugging on iPad).
@@ -66,6 +67,35 @@ enum LibraryStorage {
         }
         if let localCoverFileName, !localCoverFileName.isEmpty {
             removeFileIfExists(at: coversDirectory.appendingPathComponent(localCoverFileName))
+        }
+    }
+
+    /// Removes downloaded comic files safely (only deleting from disk after SwiftData save succeeds).
+    /// Streamable books keep their library entry & reading progress; offline-only books are removed.
+    @MainActor
+    static func deleteDownloads(for books: [ComicBook], in modelContext: ModelContext) {
+        var filesToRemove: [URL] = []
+        for book in books {
+            if let fileName = book.localFileName, !fileName.isEmpty {
+                filesToRemove.append(comicsDirectory.appendingPathComponent(fileName))
+            }
+            book.localFileName = nil
+            book.fileSizeBytes = 0
+            let canStream = !(book.streamTemplateURLString ?? "").isEmpty && book.totalPages > 0
+            if !canStream {
+                if let coverName = book.localCoverFileName, !coverName.isEmpty {
+                    filesToRemove.append(coversDirectory.appendingPathComponent(coverName))
+                }
+                modelContext.delete(book)
+            }
+        }
+        do {
+            try modelContext.save()
+            for url in filesToRemove {
+                removeFileIfExists(at: url)
+            }
+        } catch {
+            AppLogger.storage.error("Failed saving download cleanup: \(error.localizedDescription, privacy: .public)")
         }
     }
 

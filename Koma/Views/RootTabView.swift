@@ -1,6 +1,45 @@
 import SwiftUI
 import SwiftData
 
+/// Holds the active OPDS series feed order while streaming so "Up Next" can seamlessly jump
+/// from Issue #1 -> #2 -> #3 without pre-inserting unread entries into SwiftData.
+@MainActor
+final class StreamQueueCoordinator {
+    static let shared = StreamQueueCoordinator()
+
+    private struct Context {
+        let entries: [OPDSEntry]
+        let feedBaseURL: URL
+        let seriesTitle: String
+        let serverID: UUID
+    }
+
+    private var context: Context?
+
+    private init() {}
+
+    func setQueue(entries: [OPDSEntry], feedBaseURL: URL, seriesTitle: String, serverID: UUID) {
+        let sorted = entries.filter(\.isBook)
+        self.context = Context(entries: sorted, feedBaseURL: feedBaseURL, seriesTitle: seriesTitle, serverID: serverID)
+    }
+
+    func clear() {
+        context = nil
+    }
+
+    func nextEntry(after remoteID: String, serverID: UUID?, downloadedIDs: Set<String>) -> (entry: OPDSEntry, baseURL: URL, seriesTitle: String, serverID: UUID)? {
+        guard let ctx = context, ctx.serverID == serverID,
+              let idx = ctx.entries.firstIndex(where: { $0.id == remoteID }) else { return nil }
+        for candidate in ctx.entries[(idx + 1)...] {
+            let canStream = candidate.pageStreamLink != nil && (candidate.pageCount ?? 0) > 0
+            if canStream || downloadedIDs.contains(candidate.id) {
+                return (candidate, ctx.feedBaseURL, ctx.seriesTitle, ctx.serverID)
+            }
+        }
+        return nil
+    }
+}
+
 enum SidebarDestination: Hashable {
     case readingNow
     case library
@@ -40,13 +79,14 @@ struct RootTabView: View {
             AddEditServerSheet(existingServer: server)
         }
         .fullScreenCover(item: $activeBook) { book in
+            let nextTitle = nextIssueTitle(after: book)
             ComicReaderView(
                 book: book,
                 credentials: credentials(for: book),
-                nextIssue: nextIssue(after: book),
-                onOpenNextIssue: { next in
-                    activeBook = next
-                }
+                nextIssueTitle: nextTitle,
+                onOpenNextIssue: nextTitle != nil ? {
+                    openNextIssue(after: book)
+                } : nil
             )
         }
     }
@@ -121,7 +161,7 @@ struct RootTabView: View {
         switch destination {
         case .readingNow:
             ReadingNowView(
-                onOpenBook: { activeBook = $0 },
+                onOpenBook: { openLocalBook($0) },
                 onSelectServerTab: {
                     if let first = servers.first {
                         selection = .server(first.id)
@@ -134,7 +174,7 @@ struct RootTabView: View {
                 }
             )
         case .library:
-            LibraryView(onOpenBook: { activeBook = $0 })
+            LibraryView(onOpenBook: { openLocalBook($0) })
         case .downloads:
             DownloadsView()
         case .allServers:
@@ -162,7 +202,7 @@ struct RootTabView: View {
         TabView(selection: $compactTab) {
             NavigationStack {
                 ReadingNowView(
-                    onOpenBook: { activeBook = $0 },
+                    onOpenBook: { openLocalBook($0) },
                     onSelectServerTab: { compactTab = 2 }
                 )
             }
@@ -170,7 +210,7 @@ struct RootTabView: View {
             .tag(0)
 
             NavigationStack {
-                LibraryView(onOpenBook: { activeBook = $0 })
+                LibraryView(onOpenBook: { openLocalBook($0) })
             }
             .tabItem { Label("Library", systemImage: "books.vertical.fill") }
             .tag(1)
@@ -196,13 +236,75 @@ struct RootTabView: View {
         }
     }
 
+    private func openLocalBook(_ book: ComicBook) {
+        StreamQueueCoordinator.shared.clear()
+        activeBook = book
+    }
+
     private func credentials(for book: ComicBook) -> ServerCredentials? {
         guard let sid = book.serverID, let server = servers.first(where: { $0.id == sid }) else { return nil }
         return ServerCredentials(server: server)
     }
 
-    /// Finds the next issue in the same series (sorted naturally by title) for seamless "Up Next" transitions.
-    private func nextIssue(after book: ComicBook) -> ComicBook? {
+    private func nextIssueTitle(after book: ComicBook) -> String? {
+        let downloadedIDs = Set(allBooks.filter(\.isDownloaded).map(\.remoteID))
+        if let streamed = StreamQueueCoordinator.shared.nextEntry(
+            after: book.remoteID,
+            serverID: book.serverID,
+            downloadedIDs: downloadedIDs
+        ) {
+            return streamed.entry.title
+        }
+        return localNextIssue(after: book)?.title
+    }
+
+    private func openNextIssue(after book: ComicBook) {
+        let downloadedIDs = Set(allBooks.filter(\.isDownloaded).map(\.remoteID))
+        if let streamed = StreamQueueCoordinator.shared.nextEntry(
+            after: book.remoteID,
+            serverID: book.serverID,
+            downloadedIDs: downloadedIDs
+        ) {
+            let entry = streamed.entry
+            if let existing = allBooks.first(where: { $0.remoteID == entry.id }) {
+                if let streamURL = entry.pageStreamLink?.resolvedTemplateString(relativeTo: streamed.baseURL) {
+                    existing.streamTemplateURLString = streamURL
+                }
+                if let count = entry.pageCount, count > 0 {
+                    existing.totalPages = count
+                }
+                try? modelContext.save()
+                activeBook = existing
+                return
+            }
+
+            let nextBook = ComicBook(
+                remoteID: entry.id,
+                serverID: streamed.serverID,
+                title: entry.title,
+                seriesTitle: streamed.seriesTitle,
+                author: entry.author,
+                summary: entry.summary,
+                format: entry.detectedFormat,
+                remoteCoverURLString: entry.fullImageLink?.resolvedURL(relativeTo: streamed.baseURL)?.absoluteString,
+                streamTemplateURLString: entry.pageStreamLink?.resolvedTemplateString(relativeTo: streamed.baseURL),
+                downloadURLString: entry.acquisitionLink?.resolvedURL(relativeTo: streamed.baseURL)?.absoluteString,
+                totalPages: entry.pageCount ?? 0,
+                currentPage: max(0, (entry.lastReadPage ?? 1) - 1)
+            )
+            modelContext.insert(nextBook)
+            try? modelContext.save()
+            activeBook = nextBook
+            return
+        }
+
+        if let nextLocal = localNextIssue(after: book) {
+            activeBook = nextLocal
+        }
+    }
+
+    /// Finds the next issue in the same local series (sorted naturally by title).
+    private func localNextIssue(after book: ComicBook) -> ComicBook? {
         guard !book.seriesTitle.isEmpty else { return nil }
         let siblings = allBooks
             .filter { $0.seriesTitle == book.seriesTitle && $0.serverID == book.serverID }

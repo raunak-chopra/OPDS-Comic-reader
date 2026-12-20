@@ -15,8 +15,8 @@ struct ComicReaderView: View {
 
     let book: ComicBook
     let credentials: ServerCredentials?
-    let nextIssue: ComicBook?
-    let onOpenNextIssue: ((ComicBook) -> Void)?
+    let nextIssueTitle: String?
+    let onOpenNextIssue: (() -> Void)?
 
     @State private var settings = ReaderSettings.shared
     @State private var provider: ComicPageProvider?
@@ -43,8 +43,12 @@ struct ComicReaderView: View {
         provider?.pageCount ?? max(book.totalPages, 1)
     }
 
-    /// Respects per-book reading direction override (e.g., RTL for a manga volume) with fallback to app default.
+    /// Respects per-series RTL/LTR preference first, then per-book override, then app default.
     private var effectiveDirection: ReadingDirection {
+        if !book.seriesTitle.isEmpty,
+           let seriesDir = settings.directionOverride(forSeries: book.seriesTitle, serverID: book.serverID) {
+            return seriesDir
+        }
         if let raw = book.readingDirectionOverrideRaw, let override = ReadingDirection(rawValue: raw) {
             return override
         }
@@ -105,19 +109,19 @@ struct ComicReaderView: View {
                 }
 
                 // Seamless "Up Next" banner when reaching the last page of an issue
-                if isOnLastPage, let nextIssue, let onOpenNextIssue {
+                if isOnLastPage, let nextIssueTitle, let onOpenNextIssue {
                     VStack {
                         Spacer()
                         Button {
                             saveProgress(immediateSync: true)
-                            onOpenNextIssue(nextIssue)
+                            onOpenNextIssue()
                         } label: {
                             HStack(spacing: 12) {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text("UP NEXT")
                                         .font(.caption2.weight(.bold))
                                         .foregroundStyle(Color.accentColor)
-                                    Text(nextIssue.title)
+                                    Text(nextIssueTitle)
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(.primary)
                                         .lineLimit(1)
@@ -243,6 +247,7 @@ struct ComicReaderView: View {
                     spread: spread,
                     direction: effectiveDirection,
                     pageFit: settings.pageFit,
+                    showSpineShadow: settings.showSpreadSpineShadow,
                     background: settings.background,
                     onDetectWidePage: { wideIdx in
                         if !widePageIndices.contains(wideIdx) {
@@ -576,18 +581,33 @@ struct ComicReaderView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Direction (This Book)")
+                    Text(settings.isRealSeries(title: book.seriesTitle) ? "Direction (This Series)" : "Direction (This Book)")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                     Picker("Direction", selection: Binding(
                         get: { effectiveDirection },
                         set: { newDir in
                             book.readingDirectionOverrideRaw = newDir.rawValue
+                            if settings.isRealSeries(title: book.seriesTitle) {
+                                settings.setDirection(newDir, forSeries: book.seriesTitle, serverID: book.serverID)
+                            }
                             try? modelContext.save()
                         }
                     )) {
                         Text("Left → Right").tag(ReadingDirection.leftToRight)
                         Text("Right → Left (Manga)").tag(ReadingDirection.rightToLeft)
+                    }
+                    .pickerStyle(.segmented)
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Page Turn")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Picker("Page Turn", selection: $settings.pageTurnStyle) {
+                        ForEach(PageTurnStyle.allCases) { style in
+                            Text(style.rawValue).tag(style)
+                        }
                     }
                     .pickerStyle(.segmented)
                 }
@@ -608,6 +628,8 @@ struct ComicReaderView: View {
                     Toggle("First Page Solo (Cover Offset)", isOn: $settings.coverPageSoloInDoubleMode)
                         .font(.subheadline)
                     Toggle("Smart Wide-Page Splash", isOn: $settings.smartWidePageDetection)
+                        .font(.subheadline)
+                    Toggle("Center Spine Shadow", isOn: $settings.showSpreadSpineShadow)
                         .font(.subheadline)
                 }
 
@@ -835,11 +857,7 @@ struct ComicReaderView: View {
               let idx = spreads.firstIndex(of: currentSpread),
               idx + 1 < spreads.count else { return }
         let target = spreads[idx + 1].primaryIndex
-        withAnimation(.easeInOut(duration: 0.18)) {
-            currentPageIndex = target
-        }
-        provider?.prefetch(around: target)
-        saveProgress()
+        applyPageChange(to: target)
     }
 
     private func stepSpreadBackward(doubleSpread: Bool) {
@@ -852,33 +870,37 @@ struct ComicReaderView: View {
               let idx = spreads.firstIndex(of: currentSpread),
               idx > 0 else { return }
         let target = spreads[idx - 1].primaryIndex
-        withAnimation(.easeInOut(duration: 0.18)) {
-            currentPageIndex = target
-        }
-        provider?.prefetch(around: target)
-        saveProgress()
+        applyPageChange(to: target)
     }
 
     private func stepForward(by delta: Int) {
         let next = min(totalPages - 1, currentPageIndex + delta)
         if next != currentPageIndex {
-            withAnimation(.easeInOut(duration: 0.18)) {
-                currentPageIndex = next
-            }
-            provider?.prefetch(around: next)
-            saveProgress()
+            applyPageChange(to: next)
         }
     }
 
     private func stepBackward(by delta: Int) {
         let prev = max(0, currentPageIndex - delta)
         if prev != currentPageIndex {
-            withAnimation(.easeInOut(duration: 0.18)) {
-                currentPageIndex = prev
-            }
-            provider?.prefetch(around: prev)
-            saveProgress()
+            applyPageChange(to: prev)
         }
+    }
+
+    private func applyPageChange(to target: Int) {
+        if settings.pageTurnStyle == .instant {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                currentPageIndex = target
+            }
+        } else {
+            withAnimation(.easeInOut(duration: 0.18)) {
+                currentPageIndex = target
+            }
+        }
+        provider?.prefetch(around: target)
+        saveProgress()
     }
 
     private func buildSpreads(totalPages: Int, doubleSpread: Bool, widePages: Set<Int>) -> [PageSpread] {
@@ -945,6 +967,7 @@ private struct SpreadPageLoaderView: View {
     let spread: PageSpread
     let direction: ReadingDirection
     let pageFit: PageFitMode
+    let showSpineShadow: Bool
     let background: ReaderBackground
     let onDetectWidePage: (Int) -> Void
     let onTapZone: (TapZone) -> Void
@@ -983,6 +1006,23 @@ private struct SpreadPageLoaderView: View {
                     backgroundColor: background.uiColor,
                     onTapZone: onTapZone
                 )
+                .overlay {
+                    if showSpineShadow && rightImg != nil {
+                        LinearGradient(
+                            colors: [
+                                .clear,
+                                .black.opacity(0.10),
+                                .black.opacity(0.32),
+                                .black.opacity(0.10),
+                                .clear
+                            ],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                        .frame(width: 28)
+                        .allowsHitTesting(false)
+                    }
+                }
             }
         }
         .task(id: spread) {

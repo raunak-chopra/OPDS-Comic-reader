@@ -36,6 +36,13 @@ enum ReadingLayout: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum PageTurnStyle: String, Codable, CaseIterable, Identifiable {
+    case slide = "Slide"
+    case instant = "Instant"
+
+    var id: String { rawValue }
+}
+
 enum PageFitMode: String, Codable, CaseIterable, Identifiable {
     case fitScreen = "Fit Screen"
     case fitWidth = "Fit Width"
@@ -122,6 +129,12 @@ final class ReaderSettings {
     var layout: ReadingLayout {
         didSet { defaults.set(layout.rawValue, forKey: "reader.layout") }
     }
+    var pageTurnStyle: PageTurnStyle {
+        didSet { defaults.set(pageTurnStyle.rawValue, forKey: "reader.pageTurnStyle") }
+    }
+    var showSpreadSpineShadow: Bool {
+        didSet { defaults.set(showSpreadSpineShadow, forKey: "reader.spreadSpineShadow") }
+    }
     var pageFit: PageFitMode {
         didSet { defaults.set(pageFit.rawValue, forKey: "reader.pageFit") }
     }
@@ -153,9 +166,43 @@ final class ReaderSettings {
         didSet { defaults.set(komgaProgressSyncEnabled, forKey: "komga.progressSync") }
     }
 
+    /// Per-series LTR/RTL overrides persisted in UserDefaults so setting a manga series to RTL once applies to all volumes.
+    private var seriesDirections: [String: String] {
+        didSet { defaults.set(seriesDirections, forKey: "reader.seriesDirections") }
+    }
+
+    private static let genericShelfTitles: Set<String> = [
+        "on deck", "keep reading", "latest books", "recently added",
+        "all books", "search results", "singles", "unread books", "completed"
+    ]
+
+    private static func seriesKey(title: String, serverID: UUID?) -> String? {
+        let cleaned = title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !cleaned.isEmpty, !genericShelfTitles.contains(cleaned) else { return nil }
+        return "\(serverID?.uuidString ?? "local")::\(cleaned)"
+    }
+
+    func isRealSeries(title: String) -> Bool {
+        let cleaned = title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return !cleaned.isEmpty && !Self.genericShelfTitles.contains(cleaned)
+    }
+
+    func directionOverride(forSeries title: String, serverID: UUID?) -> ReadingDirection? {
+        guard let key = Self.seriesKey(title: title, serverID: serverID),
+              let raw = seriesDirections[key] else { return nil }
+        return ReadingDirection(rawValue: raw)
+    }
+
+    func setDirection(_ direction: ReadingDirection, forSeries title: String, serverID: UUID?) {
+        guard let key = Self.seriesKey(title: title, serverID: serverID) else { return }
+        seriesDirections[key] = direction.rawValue
+    }
+
     private init() {
         self.direction = ReadingDirection(rawValue: defaults.string(forKey: "reader.direction") ?? "") ?? .leftToRight
         self.layout = ReadingLayout(rawValue: defaults.string(forKey: "reader.layout") ?? "") ?? .doublePage
+        self.pageTurnStyle = PageTurnStyle(rawValue: defaults.string(forKey: "reader.pageTurnStyle") ?? "") ?? .slide
+        self.showSpreadSpineShadow = defaults.object(forKey: "reader.spreadSpineShadow") as? Bool ?? true
         self.pageFit = PageFitMode(rawValue: defaults.string(forKey: "reader.pageFit") ?? "") ?? .fitScreen
         self.colorFilter = ReaderColorFilter(rawValue: defaults.string(forKey: "reader.colorFilter") ?? "") ?? .none
         self.background = ReaderBackground(rawValue: defaults.string(forKey: "reader.background") ?? "") ?? .pureBlack
@@ -167,5 +214,6 @@ final class ReaderSettings {
         let savedWidth = defaults.integer(forKey: "opds.streamMaxWidth")
         self.streamMaxWidth = savedWidth > 0 ? savedWidth : 2048
         self.komgaProgressSyncEnabled = defaults.object(forKey: "komga.progressSync") as? Bool ?? true
+        self.seriesDirections = defaults.dictionary(forKey: "reader.seriesDirections") as? [String: String] ?? [:]
     }
 }
