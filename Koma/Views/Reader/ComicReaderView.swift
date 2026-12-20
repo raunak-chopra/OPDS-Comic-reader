@@ -22,6 +22,11 @@ struct ComicReaderView: View {
     @State private var loadError: String?
     @State private var currentPageIndex: Int = 0
     @State private var widePageIndices: Set<Int> = []
+    @State private var guidedPanels: [CGRect] = []
+    @State private var guidedPanelIndex: Int = 0
+    @State private var guidedShowFullPage = false
+    @State private var guidedPageImage: UIImage?
+    @State private var landOnLastPanelNext = false
     @State private var showHUD = true
     @State private var showSettingsPopover = false
     @State private var showThumbnailsSheet = false
@@ -58,6 +63,8 @@ struct ComicReaderView: View {
                     Group {
                         if settings.layout == .verticalScroll {
                             verticalReader(provider: provider)
+                        } else if settings.layout == .guidedPanels {
+                            guidedReader(provider: provider)
                         } else {
                             pagedReader(provider: provider, doubleSpread: useDoubleSpread)
                         }
@@ -153,15 +160,27 @@ struct ComicReaderView: View {
         .focusable()
         .focusEffectDisabled()
         .onKeyPress(.rightArrow) {
-            if effectiveDirection == .rightToLeft { stepBackward(by: 1) } else { stepForward(by: 1) }
+            if settings.layout == .guidedPanels {
+                if effectiveDirection == .rightToLeft { stepGuidedBackward() } else { stepGuidedForward() }
+            } else {
+                if effectiveDirection == .rightToLeft { stepBackward(by: 1) } else { stepForward(by: 1) }
+            }
             return .handled
         }
         .onKeyPress(.leftArrow) {
-            if effectiveDirection == .rightToLeft { stepForward(by: 1) } else { stepBackward(by: 1) }
+            if settings.layout == .guidedPanels {
+                if effectiveDirection == .rightToLeft { stepGuidedForward() } else { stepGuidedBackward() }
+            } else {
+                if effectiveDirection == .rightToLeft { stepForward(by: 1) } else { stepBackward(by: 1) }
+            }
             return .handled
         }
         .onKeyPress(.space) {
-            stepForward(by: 1)
+            if settings.layout == .guidedPanels {
+                stepGuidedForward()
+            } else {
+                stepForward(by: 1)
+            }
             return .handled
         }
         .onKeyPress(.escape) {
@@ -215,6 +234,91 @@ struct ComicReaderView: View {
         .tabViewStyle(.page(indexDisplayMode: .never))
         .environment(\.layoutDirection, effectiveDirection == .rightToLeft ? .rightToLeft : .leftToRight)
         .ignoresSafeArea()
+    }
+
+    // MARK: - Panel-by-Panel Guided View Reader
+
+    private func guidedReader(provider: ComicPageProvider) -> some View {
+        let activeFocusRect: CGRect? = {
+            guard !guidedShowFullPage,
+                  guidedPanelIndex >= 0,
+                  guidedPanelIndex < guidedPanels.count else { return nil }
+            return guidedPanels[guidedPanelIndex]
+        }()
+
+        return ZStack {
+            if let img = guidedPageImage {
+                ZoomableSpreadView(
+                    spreadKey: "guided-\(currentPageIndex)",
+                    leftImage: img,
+                    rightImage: nil,
+                    pageFit: .fitScreen,
+                    backgroundColor: settings.background.uiColor,
+                    focusRectNormalized: activeFocusRect,
+                    onTapZone: { zone in
+                        switch zone {
+                        case .center:
+                            withAnimation(.easeInOut(duration: 0.2)) { showHUD.toggle() }
+                        case .left:
+                            if effectiveDirection == .rightToLeft { stepGuidedForward() } else { stepGuidedBackward() }
+                        case .right:
+                            if effectiveDirection == .rightToLeft { stepGuidedBackward() } else { stepGuidedForward() }
+                        }
+                    }
+                )
+                .ignoresSafeArea()
+            } else {
+                ProgressView()
+                    .tint(settings.background.isLight ? .gray : .white)
+            }
+        }
+        .task(id: "\(currentPageIndex)-\(effectiveDirection.rawValue)") {
+            await loadGuidedPage(provider: provider, index: currentPageIndex)
+        }
+    }
+
+    private func loadGuidedPage(provider: ComicPageProvider, index: Int) async {
+        let img = await provider.pageImage(at: index)
+        guidedPanels = []
+        guidedPanelIndex = 0
+        guidedShowFullPage = false
+        guidedPageImage = img
+        guard let img else { return }
+        let detected = await PanelDetector.detectPanels(in: img, direction: effectiveDirection)
+        guidedPanels = detected
+        if landOnLastPanelNext && !detected.isEmpty {
+            guidedPanelIndex = detected.count - 1
+        } else {
+            guidedPanelIndex = 0
+        }
+        landOnLastPanelNext = false
+        provider.prefetch(around: index)
+    }
+
+    private func stepGuidedForward() {
+        if guidedShowFullPage {
+            guidedShowFullPage = false
+            return
+        }
+        if !guidedPanels.isEmpty && guidedPanelIndex + 1 < guidedPanels.count {
+            guidedPanelIndex += 1
+        } else {
+            landOnLastPanelNext = false
+            stepForward(by: 1)
+        }
+    }
+
+    private func stepGuidedBackward() {
+        if guidedShowFullPage {
+            guidedShowFullPage = false
+            return
+        }
+        if !guidedPanels.isEmpty && guidedPanelIndex > 0 {
+            guidedPanelIndex -= 1
+        } else if currentPageIndex > 0 {
+            landOnLastPanelNext = true
+            stepBackward(by: 1)
+        }
     }
 
     // MARK: - Vertical Webtoon Reader
@@ -351,7 +455,18 @@ struct ComicReaderView: View {
                         .background(Color.accentColor.opacity(0.2), in: Capsule())
                         .foregroundStyle(Color.accentColor)
 
-                    if settings.colorFilter != .none {
+                    if settings.layout == .guidedPanels && !guidedPanels.isEmpty {
+                        Button {
+                            guidedShowFullPage.toggle()
+                        } label: {
+                            Text(guidedShowFullPage ? "Full Page" : "Panel \(guidedPanelIndex + 1)/\(guidedPanels.count)")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Color.secondary.opacity(0.22), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    } else if settings.colorFilter != .none {
                         Text(settings.colorFilter.rawValue)
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(.secondary)
@@ -391,7 +506,7 @@ struct ComicReaderView: View {
                         .foregroundStyle(.secondary)
                     Picker("Layout", selection: $settings.layout) {
                         ForEach(ReadingLayout.allCases) { layout in
-                            Label(layout.rawValue, systemImage: layout.iconName).tag(layout)
+                            Text(layout.shortLabel).tag(layout)
                         }
                     }
                     .pickerStyle(.segmented)
@@ -511,6 +626,11 @@ struct ComicReaderView: View {
         provider = nil
         loadError = nil
         widePageIndices = []
+        guidedPageImage = nil
+        guidedPanels = []
+        guidedPanelIndex = 0
+        guidedShowFullPage = false
+        landOnLastPanelNext = false
         do {
             let loadedProvider = try ComicPageProviderFactory.makeProvider(for: book, credentials: credentials)
             self.provider = loadedProvider

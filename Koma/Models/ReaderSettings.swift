@@ -14,13 +14,23 @@ enum ReadingDirection: String, Codable, CaseIterable, Identifiable {
 enum ReadingLayout: String, Codable, CaseIterable, Identifiable {
     case singlePage = "Single Page"
     case doublePage = "Double Page (Landscape)"
+    case guidedPanels = "Guided View"
     case verticalScroll = "Vertical Scroll"
 
     var id: String { rawValue }
+    var shortLabel: String {
+        switch self {
+        case .singlePage: return "Single"
+        case .doublePage: return "Spread"
+        case .guidedPanels: return "Panels"
+        case .verticalScroll: return "Scroll"
+        }
+    }
     var iconName: String {
         switch self {
         case .singlePage: return "doc"
         case .doublePage: return "book"
+        case .guidedPanels: return "rectangle.grid.2x2"
         case .verticalScroll: return "scroll"
         }
     }
@@ -40,6 +50,14 @@ enum ReaderColorFilter: String, Codable, CaseIterable, Identifiable {
     case highContrast = "High Contrast"
 
     var id: String { rawValue }
+    var shortLabel: String {
+        switch self {
+        case .singlePage: return "Single"
+        case .doublePage: return "Spread"
+        case .guidedPanels: return "Panels"
+        case .verticalScroll: return "Scroll"
+        }
+    }
     var iconName: String {
         switch self {
         case .none: return "circle.lefthalf.filled"

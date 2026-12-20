@@ -8,13 +8,15 @@ enum TapZone {
 }
 
 /// Hardware-accelerated UIScrollView container for smooth pinch-to-zoom, double-tap zoom,
-/// single-page or side-by-side double-page spreads, non-clipping Fit Width zoom, and non-conflicting tap zones.
+/// single-page or side-by-side double-page spreads, non-clipping Fit Width zoom,
+/// animated Panel-by-Panel Guided View camera panning, and non-conflicting tap zones.
 struct ZoomableSpreadView: UIViewRepresentable {
     let spreadKey: String
     let leftImage: UIImage?
     let rightImage: UIImage?
     let pageFit: PageFitMode
     let backgroundColor: UIColor
+    var focusRectNormalized: CGRect? = nil
     let onTapZone: (TapZone) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -25,7 +27,7 @@ struct ZoomableSpreadView: UIViewRepresentable {
         let scrollView = UIScrollView()
         scrollView.delegate = context.coordinator
         scrollView.minimumZoomScale = 1.0
-        scrollView.maximumZoomScale = 4.0
+        scrollView.maximumZoomScale = 5.0
         scrollView.bouncesZoom = true
         scrollView.showsHorizontalScrollIndicator = false
         scrollView.showsVerticalScrollIndicator = false
@@ -99,10 +101,28 @@ struct ZoomableSpreadView: UIViewRepresentable {
         rightView?.image = rightImage
         rightView?.isHidden = (rightImage == nil)
 
-        let needsZoomReset = context.coordinator.lastSpreadKey != spreadKey || context.coordinator.lastPageFit != pageFit
-        if needsZoomReset {
+        let spreadChanged = context.coordinator.lastSpreadKey != spreadKey
+        let fitChanged = context.coordinator.lastPageFit != pageFit
+        let focusChanged = context.coordinator.lastFocusRect != focusRectNormalized
+
+        // Guided View animated camera zoom to a normalized panel rect
+        if let focusRect = focusRectNormalized, rightImage == nil, let img = leftImage {
+            if spreadChanged || focusChanged {
+                context.coordinator.lastSpreadKey = spreadKey
+                context.coordinator.lastPageFit = pageFit
+                context.coordinator.lastFocusRect = focusRect
+                let animate = !spreadChanged
+                DispatchQueue.main.async {
+                    Self.applyFocusRect(focusRect, image: img, in: scrollView, animated: animate)
+                }
+            }
+            return
+        }
+
+        if spreadChanged || fitChanged || (focusChanged && focusRectNormalized == nil) {
             context.coordinator.lastSpreadKey = spreadKey
             context.coordinator.lastPageFit = pageFit
+            context.coordinator.lastFocusRect = focusRectNormalized
 
             if pageFit == .fitWidth, rightImage == nil, let img = leftImage,
                img.size.width > 0, img.size.height > 0,
@@ -117,8 +137,50 @@ struct ZoomableSpreadView: UIViewRepresentable {
                 }
             }
             if scrollView.zoomScale != 1.0 {
-                scrollView.setZoomScale(1.0, animated: false)
+                scrollView.setZoomScale(1.0, animated: focusChanged && !spreadChanged)
             }
+        }
+    }
+
+    /// Maps a normalized (0...1, top-left origin) panel rectangle onto the rendered AspectFit image rect
+    /// inside the scrollView and animates the camera smoothly to frame that panel.
+    private static func applyFocusRect(_ normalized: CGRect, image: UIImage, in scrollView: UIScrollView, animated: Bool) {
+        let bounds = scrollView.bounds
+        guard bounds.width > 0, bounds.height > 0, image.size.width > 0, image.size.height > 0 else { return }
+
+        let viewAspect = bounds.width / bounds.height
+        let imgAspect = image.size.width / image.size.height
+
+        let renderedImageRect: CGRect
+        if imgAspect > viewAspect {
+            let drawW = bounds.width
+            let drawH = drawW / imgAspect
+            renderedImageRect = CGRect(x: 0, y: (bounds.height - drawH) / 2.0, width: drawW, height: drawH)
+        } else {
+            let drawH = bounds.height
+            let drawW = drawH * imgAspect
+            renderedImageRect = CGRect(x: (bounds.width - drawW) / 2.0, y: 0, width: drawW, height: drawH)
+        }
+
+        let targetRect = CGRect(
+            x: renderedImageRect.minX + normalized.minX * renderedImageRect.width,
+            y: renderedImageRect.minY + normalized.minY * renderedImageRect.height,
+            width: max(20, normalized.width * renderedImageRect.width),
+            height: max(20, normalized.height * renderedImageRect.height)
+        )
+
+        if animated {
+            UIView.animate(
+                withDuration: 0.34,
+                delay: 0,
+                usingSpringWithDamping: 0.88,
+                initialSpringVelocity: 0.3,
+                options: [.allowUserInteraction, .beginFromCurrentState]
+            ) {
+                scrollView.zoom(to: targetRect, animated: false)
+            }
+        } else {
+            scrollView.zoom(to: targetRect, animated: false)
         }
     }
 
@@ -126,6 +188,7 @@ struct ZoomableSpreadView: UIViewRepresentable {
         var onTapZone: (TapZone) -> Void
         var lastSpreadKey: String = ""
         var lastPageFit: PageFitMode = .fitScreen
+        var lastFocusRect: CGRect? = nil
         weak var containerView: UIView?
         weak var leftImageView: UIImageView?
         weak var rightImageView: UIImageView?
