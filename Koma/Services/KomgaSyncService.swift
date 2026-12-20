@@ -31,13 +31,21 @@ actor KomgaSyncService {
         return nil
     }
 
-    /// Extracts scheme + host + port from any Komga URL.
+    /// Extracts Komga's base URL including any reverse-proxy subpath (e.g. `https://host/komga`).
     nonisolated static func extractBaseOrigin(from urlString: String?) -> String? {
-        guard let urlString, let url = URL(string: urlString),
+        guard let urlString else { return nil }
+        let safe = urlString
+            .replacingOccurrences(of: "{", with: "%7B")
+            .replacingOccurrences(of: "}", with: "%7D")
+        guard let url = URL(string: safe),
               var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
             return nil
         }
-        components.path = ""
+        if let opdsRange = components.path.range(of: "/opds/", options: .caseInsensitive) {
+            components.path = String(components.path[..<opdsRange.lowerBound])
+        } else {
+            components.path = ""
+        }
         components.query = nil
         components.fragment = nil
         return components.url?.absoluteString

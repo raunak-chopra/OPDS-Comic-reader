@@ -21,6 +21,7 @@ struct ComicReaderView: View {
     @State private var provider: ComicPageProvider?
     @State private var loadError: String?
     @State private var currentPageIndex: Int = 0
+    @State private var verticalScrollTarget: Int? = nil
     @State private var widePageIndices: Set<Int> = []
     @State private var guidedPanels: [CGRect] = []
     @State private var guidedPanelIndex: Int = 0
@@ -151,6 +152,7 @@ struct ComicReaderView: View {
                     currentPage: currentPageIndex,
                     onSelectPage: { idx in
                         currentPageIndex = idx
+                        verticalScrollTarget = idx
                         showThumbnailsSheet = false
                         saveProgress()
                     }
@@ -347,6 +349,12 @@ struct ComicReaderView: View {
             .onAppear {
                 proxy.scrollTo(currentPageIndex, anchor: .top)
             }
+            .onChange(of: verticalScrollTarget) { _, target in
+                if let target {
+                    proxy.scrollTo(target, anchor: .top)
+                    verticalScrollTarget = nil
+                }
+            }
         }
     }
 
@@ -412,7 +420,9 @@ struct ComicReaderView: View {
             VStack(spacing: 10) {
                 HStack(spacing: 14) {
                     Button {
+                        landOnLastPanelNext = false
                         stepBackward(by: 1)
+                        verticalScrollTarget = currentPageIndex
                     } label: {
                         Image(systemName: effectiveDirection == .rightToLeft ? "chevron.right" : "chevron.left")
                             .font(.headline)
@@ -426,19 +436,29 @@ struct ComicReaderView: View {
                             set: { newVal in
                                 let clamped = min(max(0, Int(round(newVal))), max(totalPages - 1, 0))
                                 if clamped != currentPageIndex {
+                                    landOnLastPanelNext = false
                                     currentPageIndex = clamped
+                                    verticalScrollTarget = clamped
                                     provider?.prefetch(around: clamped)
                                 }
                             }
                         ),
                         in: 0...Double(max(totalPages - 1, 1)),
-                        step: 1
+                        step: 1,
+                        onEditingChanged: { editing in
+                            if !editing {
+                                saveProgress()
+                            }
+                        }
                     )
+                    .disabled(totalPages <= 1)
                     .tint(Color.accentColor)
                     .environment(\.layoutDirection, effectiveDirection == .rightToLeft ? .rightToLeft : .leftToRight)
 
                     Button {
+                        landOnLastPanelNext = false
                         stepForward(by: 1)
+                        verticalScrollTarget = currentPageIndex
                     } label: {
                         Image(systemName: effectiveDirection == .rightToLeft ? "chevron.left" : "chevron.right")
                             .font(.headline)
@@ -631,8 +651,19 @@ struct ComicReaderView: View {
         guidedPanelIndex = 0
         guidedShowFullPage = false
         landOnLastPanelNext = false
+        let snapshot = ComicPageProviderFactory.BookSourceSnapshot(
+            localFileURL: book.localFileURL,
+            isDownloaded: book.isDownloaded,
+            format: book.format,
+            streamTemplateURLString: book.streamTemplateURLString,
+            totalPages: book.totalPages,
+            streamMaxWidth: settings.streamMaxWidth
+        )
+        let creds = credentials
         do {
-            let loadedProvider = try ComicPageProviderFactory.makeProvider(for: book, credentials: credentials)
+            let loadedProvider = try await Task.detached(priority: .userInitiated) {
+                try ComicPageProviderFactory.makeProvider(from: snapshot, credentials: creds)
+            }.value
             self.provider = loadedProvider
             if book.totalPages != loadedProvider.pageCount {
                 book.totalPages = loadedProvider.pageCount

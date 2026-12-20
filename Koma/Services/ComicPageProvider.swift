@@ -299,30 +299,37 @@ final class OPDSStreamPageProvider: ComicPageProvider, @unchecked Sendable {
 // MARK: - Provider Factory
 
 enum ComicPageProviderFactory {
-    static func makeProvider(for book: ComicBook, credentials: ServerCredentials?) throws -> ComicPageProvider {
-        if let localURL = book.localFileURL, book.isDownloaded {
+    struct BookSourceSnapshot: Sendable {
+        let localFileURL: URL?
+        let isDownloaded: Bool
+        let format: ComicFormat
+        let streamTemplateURLString: String?
+        let totalPages: Int
+        let streamMaxWidth: Int
+    }
+
+    static func makeProvider(from snapshot: BookSourceSnapshot, credentials: ServerCredentials?) throws -> ComicPageProvider {
+        if let localURL = snapshot.localFileURL, snapshot.isDownloaded {
             let ext = localURL.pathExtension.lowercased()
-            if ext == "cbr" || ext == "rar" || book.format == .cbr {
+            if ext == "cbr" || ext == "rar" || snapshot.format == .cbr {
                 if let cbr = try? CBRPageProvider(fileURL: localURL) {
                     return cbr
                 }
-                // Fallback in case a .cbr file is actually a misnamed ZIP (common in comics!)
                 return try CBZPageProvider(fileURL: localURL)
             } else {
                 if let cbz = try? CBZPageProvider(fileURL: localURL) {
                     return cbz
                 }
-                // Fallback in case a .cbz file is actually a misnamed RAR
                 return try CBRPageProvider(fileURL: localURL)
             }
         }
 
-        if let template = book.streamTemplateURLString, book.totalPages > 0 {
+        if let template = snapshot.streamTemplateURLString, snapshot.totalPages > 0 {
             return try OPDSStreamPageProvider(
                 templateURLString: template,
-                pageCount: book.totalPages,
+                pageCount: snapshot.totalPages,
                 credentials: credentials,
-                maxWidth: ReaderSettings.shared.streamMaxWidth
+                maxWidth: snapshot.streamMaxWidth
             )
         }
 

@@ -35,11 +35,16 @@ private struct QueuedDownloadJob {
     let modelContext: ModelContext
 }
 
-/// Off-main-thread URLSessionDownloadDelegate that streams comic archives directly to disk at full Wi-Fi speed.
+/// Thread-safe, off-main-thread URLSessionDownloadDelegate that streams comic archives directly to disk.
 private final class FileDownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     private let onProgress: @Sendable (Int64, Int64) -> Void
+    private let destinationURL: URL
+    private let lock = NSLock()
+
     private var continuation: CheckedContinuation<URL, Error>?
-    private var destinationURL: URL
+    private var activeTask: URLSessionDownloadTask?
+    private var isCancelled = false
+    private var hasResumed = false
     private var lastReportTime: TimeInterval = 0
 
     init(destinationURL: URL, onProgress: @escaping @Sendable (Int64, Int64) -> Void) {
@@ -47,17 +52,44 @@ private final class FileDownloadDelegate: NSObject, URLSessionDownloadDelegate, 
         self.onProgress = onProgress
     }
 
+    private func resumeOnce(_ result: Result<URL, Error>) {
+        lock.lock()
+        guard !hasResumed, let cont = continuation else {
+            lock.unlock()
+            return
+        }
+        hasResumed = true
+        continuation = nil
+        lock.unlock()
+        cont.resume(with: result)
+    }
+
     func start(request: URLRequest) async throws -> URL {
         let session = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { cont in
+                lock.lock()
+                if isCancelled {
+                    hasResumed = true
+                    lock.unlock()
+                    cont.resume(throwing: CancellationError())
+                    return
+                }
                 self.continuation = cont
                 let task = session.downloadTask(with: request)
+                self.activeTask = task
+                lock.unlock()
                 task.resume()
             }
         } onCancel: {
+            lock.lock()
+            isCancelled = true
+            let taskToCancel = activeTask
+            lock.unlock()
+            taskToCancel?.cancel()
             session.invalidateAndCancel()
+            resumeOnce(.failure(CancellationError()))
         }
     }
 
@@ -69,16 +101,18 @@ private final class FileDownloadDelegate: NSObject, URLSessionDownloadDelegate, 
         totalBytesExpectedToWrite: Int64
     ) {
         let now = Date().timeIntervalSinceReferenceDate
-        if now - lastReportTime > 0.12 {
-            lastReportTime = now
+        lock.lock()
+        let shouldReport = (now - lastReportTime) > 0.12
+        if shouldReport { lastReportTime = now }
+        lock.unlock()
+        if shouldReport {
             onProgress(totalBytesWritten, totalBytesExpectedToWrite)
         }
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         if let http = downloadTask.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            continuation?.resume(throwing: OPDSError.httpError(http.statusCode))
-            continuation = nil
+            resumeOnce(.failure(OPDSError.httpError(http.statusCode)))
             return
         }
         do {
@@ -86,17 +120,15 @@ private final class FileDownloadDelegate: NSObject, URLSessionDownloadDelegate, 
                 try FileManager.default.removeItem(at: destinationURL)
             }
             try FileManager.default.moveItem(at: location, to: destinationURL)
-            continuation?.resume(returning: destinationURL)
+            resumeOnce(.success(destinationURL))
         } catch {
-            continuation?.resume(throwing: error)
+            resumeOnce(.failure(error))
         }
-        continuation = nil
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        if let error, let cont = continuation {
-            cont.resume(throwing: error)
-            continuation = nil
+        if let error {
+            resumeOnce(.failure(error))
         }
     }
 }
