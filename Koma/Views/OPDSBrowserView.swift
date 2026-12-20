@@ -1,0 +1,541 @@
+import SwiftUI
+import SwiftData
+
+struct OPDSBrowserView: View {
+    @Environment(\.modelContext) private var modelContext
+    @Query private var localBooks: [ComicBook]
+
+    let server: OPDSServer
+    let feedURL: URL
+    let title: String
+    let onOpenBook: (ComicBook) -> Void
+
+    @State private var entries: [OPDSEntry] = []
+    @State private var currentBaseURL: URL
+    @State private var nextPageURL: URL?
+    @State private var searchTemplate: String?
+    @State private var searchQuery = ""
+    @State private var isLoading = false
+    @State private var isLoadingMore = false
+    @State private var errorMessage: String?
+    @State private var selectedBookEntry: OPDSEntry?
+
+    private let downloadManager = DownloadManager.shared
+    private let settings = ReaderSettings.shared
+
+    init(server: OPDSServer, feedURL: URL, title: String, onOpenBook: @escaping (ComicBook) -> Void) {
+        self.server = server
+        self.feedURL = feedURL
+        self.title = title
+        self.onOpenBook = onOpenBook
+        self._currentBaseURL = State(initialValue: feedURL)
+    }
+
+    private var credentials: ServerCredentials {
+        ServerCredentials(server: server)
+    }
+
+    private var navEntries: [OPDSEntry] {
+        entries.filter { !$0.isBook }
+    }
+
+    private var bookEntries: [OPDSEntry] {
+        entries.filter { $0.isBook }
+    }
+
+    var body: some View {
+        Group {
+            if isLoading && entries.isEmpty {
+                ProgressView("Loading \(title)...")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let errorMessage, entries.isEmpty {
+                ContentUnavailableView {
+                    Label("Couldn't Load Feed", systemImage: "wifi.exclamationmark")
+                } description: {
+                    Text(errorMessage)
+                } actions: {
+                    Button("Retry") {
+                        Task { await loadFeed(url: feedURL, reset: true) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            } else if entries.isEmpty {
+                ContentUnavailableView("Empty Catalog", systemImage: "tray", description: Text("No entries in this section."))
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 28) {
+                        if !navEntries.isEmpty {
+                            navigationSection
+                        }
+                        if !bookEntries.isEmpty {
+                            booksGridSection
+                        }
+                        if let nextPageURL {
+                            HStack {
+                                Spacer()
+                                Button {
+                                    Task { await loadFeed(url: nextPageURL, reset: false) }
+                                } label: {
+                                    if isLoadingMore {
+                                        ProgressView()
+                                    } else {
+                                        Label("Load More", systemImage: "arrow.down.circle")
+                                    }
+                                }
+                                .buttonStyle(.bordered)
+                                .disabled(isLoadingMore)
+                                Spacer()
+                            }
+                            .padding(.bottom, 24)
+                        }
+                    }
+                    .padding(24)
+                }
+                .refreshable {
+                    await loadFeed(url: feedURL, reset: true)
+                }
+            }
+        }
+        .background(Color(uiColor: .systemGroupedBackground))
+        .navigationTitle(title)
+        .searchable(text: $searchQuery, prompt: "Search this catalog")
+        .onSubmit(of: .search) {
+            Task { await performSearch() }
+        }
+        .onChange(of: searchQuery) { _, newValue in
+            if newValue.isEmpty {
+                Task { await loadFeed(url: feedURL, reset: true) }
+            }
+        }
+        .task {
+            if entries.isEmpty {
+                await loadFeed(url: feedURL, reset: true)
+            }
+        }
+        .sheet(item: $selectedBookEntry) { entry in
+            OPDSBookDetailSheet(
+                entry: entry,
+                feedBaseURL: currentBaseURL,
+                seriesTitle: title,
+                server: server,
+                existingBook: localBooks.first { $0.remoteID == entry.id },
+                onStreamNow: { book in
+                    selectedBookEntry = nil
+                    onOpenBook(book)
+                },
+                onOpenDownloaded: { book in
+                    selectedBookEntry = nil
+                    onOpenBook(book)
+                }
+            )
+            .presentationDetents([.medium, .large])
+        }
+    }
+
+    private var navigationSection: some View {
+        let hasThumbnails = navEntries.contains { $0.thumbnailLink != nil }
+        return Group {
+            if hasThumbnails {
+                LazyVGrid(
+                    columns: [GridItem(.adaptive(minimum: settings.gridDensity.minItemWidth, maximum: 240), spacing: 20)],
+                    spacing: 22
+                ) {
+                    ForEach(navEntries) { entry in
+                        if let link = entry.navigationLink,
+                           let targetURL = link.resolvedURL(relativeTo: currentBaseURL) {
+                            NavigationLink {
+                                OPDSBrowserView(
+                                    server: server,
+                                    feedURL: targetURL,
+                                    title: entry.title,
+                                    onOpenBook: onOpenBook
+                                )
+                            } label: {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    ComicCoverImage(
+                                        localURL: nil,
+                                        remoteURL: entry.thumbnailLink?.resolvedURL(relativeTo: currentBaseURL),
+                                        credentials: credentials,
+                                        title: entry.title
+                                    )
+                                    Text(entry.title)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(2)
+                                        .multilineTextAlignment(.leading)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            } else {
+                LazyVGrid(
+                    columns: [GridItem(.adaptive(minimum: 260, maximum: 420), spacing: 14)],
+                    spacing: 14
+                ) {
+                    ForEach(navEntries) { entry in
+                        if let link = entry.navigationLink,
+                           let targetURL = link.resolvedURL(relativeTo: currentBaseURL) {
+                            NavigationLink {
+                                OPDSBrowserView(
+                                    server: server,
+                                    feedURL: targetURL,
+                                    title: entry.title,
+                                    onOpenBook: onOpenBook
+                                )
+                            } label: {
+                                HStack(spacing: 14) {
+                                    Image(systemName: iconName(for: entry.title))
+                                        .font(.title3)
+                                        .foregroundStyle(Color.accentColor)
+                                        .frame(width: 40, height: 40)
+                                        .background(Color.accentColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(entry.title)
+                                            .font(.headline)
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                        if !entry.summary.isEmpty {
+                                            Text(entry.summary)
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .padding(14)
+                                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var booksGridSection: some View {
+        LazyVGrid(
+            columns: [GridItem(.adaptive(minimum: settings.gridDensity.minItemWidth, maximum: 260), spacing: 20)],
+            spacing: 24
+        ) {
+            ForEach(bookEntries) { entry in
+                let localBook = localBooks.first { $0.remoteID == entry.id }
+                let dlProgress = downloadManager.progress(for: entry.id)
+
+                Button {
+                    selectedBookEntry = entry
+                } label: {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ZStack(alignment: .bottom) {
+                            ComicCoverImage(
+                                localURL: localBook?.localCoverURL,
+                                remoteURL: entry.thumbnailLink?.resolvedURL(relativeTo: currentBaseURL),
+                                credentials: credentials,
+                                title: entry.title
+                            )
+
+                            // Status badges
+                            VStack {
+                                HStack {
+                                    Text(entry.detectedFormat.displayBadge)
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 3)
+                                        .background(.black.opacity(0.7), in: Capsule())
+
+                                    Spacer()
+
+                                    if let localBook, localBook.isDownloaded {
+                                        Image(systemName: "arrow.down.circle.fill")
+                                            .font(.caption)
+                                            .foregroundStyle(.green)
+                                            .padding(4)
+                                            .background(.black.opacity(0.7), in: Circle())
+                                    } else if let dlProgress {
+                                        ProgressView(value: dlProgress)
+                                            .progressViewStyle(.circular)
+                                            .tint(.white)
+                                            .scaleEffect(0.75)
+                                            .padding(4)
+                                            .background(.black.opacity(0.7), in: Circle())
+                                    }
+                                }
+                                .padding(7)
+                                Spacer()
+                            }
+
+                            if let localBook, localBook.progressFraction > 0 && !localBook.isCompleted {
+                                GeometryReader { geo in
+                                    ZStack(alignment: .leading) {
+                                        Capsule().fill(.black.opacity(0.55))
+                                        Capsule().fill(Color.accentColor)
+                                            .frame(width: max(6, geo.size.width * localBook.progressFraction))
+                                    }
+                                }
+                                .frame(height: 5)
+                                .padding(.horizontal, 8)
+                                .padding(.bottom, 8)
+                            }
+                        }
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(entry.title)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+
+                            if let count = entry.pageCount {
+                                Text("\(count) pages")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func loadFeed(url: URL, reset: Bool) async {
+        if reset {
+            isLoading = true
+            errorMessage = nil
+        } else {
+            isLoadingMore = true
+        }
+        defer {
+            isLoading = false
+            isLoadingMore = false
+        }
+
+        do {
+            let feed = try await OPDSClient.shared.fetchFeed(url: url, credentials: credentials)
+            currentBaseURL = feed.baseURL
+            if reset {
+                entries = feed.entries
+            } else {
+                entries.append(contentsOf: feed.entries)
+            }
+            nextPageURL = feed.nextPageURL
+
+            if searchTemplate == nil,
+               let searchLink = feed.searchLink,
+               let searchURL = searchLink.resolvedURL(relativeTo: feed.baseURL) {
+                if searchLink.href.contains("{searchTerms}") {
+                    searchTemplate = searchURL.absoluteString
+                } else {
+                    searchTemplate = try? await OPDSClient.shared.fetchSearchTemplate(
+                        searchDescriptionURL: searchURL,
+                        credentials: credentials
+                    )
+                }
+            }
+        } catch {
+            if reset {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func performSearch() async {
+        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty,
+              let template = searchTemplate,
+              let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let url = URL(string: template.replacingOccurrences(of: "{searchTerms}", with: encoded)) else {
+            return
+        }
+        await loadFeed(url: url, reset: true)
+    }
+
+    private func iconName(for title: String) -> String {
+        let lower = title.lowercased()
+        if lower.contains("keep reading") || lower.contains("continue") { return "book.open.fill" }
+        if lower.contains("on deck") || lower.contains("latest") || lower.contains("new") { return "sparkles" }
+        if lower.contains("series") { return "square.stack.3d.up.fill" }
+        if lower.contains("librar") { return "books.vertical.fill" }
+        if lower.contains("collection") || lower.contains("read list") { return "folder.fill" }
+        if lower.contains("publisher") { return "building.2.fill" }
+        return "folder.fill"
+    }
+}
+
+struct OPDSBookDetailSheet: View {
+    @Environment(\.modelContext) private var modelContext
+    @Environment(\.dismiss) private var dismiss
+
+    let entry: OPDSEntry
+    let feedBaseURL: URL
+    let seriesTitle: String
+    let server: OPDSServer
+    let existingBook: ComicBook?
+    let onStreamNow: (ComicBook) -> Void
+    let onOpenDownloaded: (ComicBook) -> Void
+
+    private let downloadManager = DownloadManager.shared
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                HStack(alignment: .top, spacing: 22) {
+                    ComicCoverImage(
+                        localURL: existingBook?.localCoverURL,
+                        remoteURL: entry.fullImageLink?.resolvedURL(relativeTo: feedBaseURL),
+                        credentials: ServerCredentials(server: server),
+                        title: entry.title
+                    )
+                    .frame(width: 165)
+
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text(seriesTitle.uppercased())
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(Color.accentColor)
+
+                        Text(entry.title)
+                            .font(.title2.bold())
+
+                        if !entry.author.isEmpty {
+                            Text(entry.author)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        HStack(spacing: 10) {
+                            Label(entry.detectedFormat.displayBadge, systemImage: "doc.zipper")
+                            if let pages = entry.pageCount ?? existingBook?.totalPages, pages > 0 {
+                                Label("\(pages) pages", systemImage: "book.pages")
+                            }
+                        }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+
+                        actionButtons
+                            .padding(.top, 6)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(24)
+
+                if !entry.summary.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Synopsis")
+                            .font(.headline)
+                        Text(entry.summary)
+                            .font(.body)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 24)
+                }
+            }
+            .navigationTitle("Issue Details")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var actionButtons: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let existingBook, existingBook.isDownloaded {
+                Button {
+                    onOpenDownloaded(existingBook)
+                } label: {
+                    Label("Read Offline", systemImage: "book.open.fill")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                }
+                .buttonStyle(.borderedProminent)
+            } else if entry.pageStreamLink != nil {
+                Button {
+                    let book = upsertStreamableBook()
+                    onStreamNow(book)
+                } label: {
+                    Label("Read Now (Stream)", systemImage: "bolt.fill")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                }
+                .buttonStyle(.borderedProminent)
+            }
+
+            if let active = downloadManager.activeDownloads[entry.id] {
+                VStack(alignment: .leading, spacing: 6) {
+                    ProgressView(value: active.progress)
+                    HStack {
+                        Text("Downloading... \(Int(active.progress * 100))%")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Cancel", role: .destructive) {
+                            downloadManager.cancelDownload(remoteID: entry.id)
+                        }
+                        .font(.caption)
+                    }
+                }
+            } else if !(existingBook?.isDownloaded ?? false), entry.acquisitionLink != nil {
+                Button {
+                    downloadManager.download(
+                        entry: entry,
+                        feedBaseURL: feedBaseURL,
+                        seriesTitle: seriesTitle,
+                        server: server,
+                        modelContext: modelContext
+                    )
+                } label: {
+                    Label("Download for Offline", systemImage: "arrow.down.circle")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+    }
+
+    private func upsertStreamableBook() -> ComicBook {
+        if let existingBook {
+            if let streamURL = entry.pageStreamLink?.resolvedURL(relativeTo: feedBaseURL)?.absoluteString {
+                existingBook.streamTemplateURLString = streamURL
+            }
+            if let count = entry.pageCount, count > 0 {
+                existingBook.totalPages = count
+            }
+            try? modelContext.save()
+            return existingBook
+        }
+
+        let book = ComicBook(
+            remoteID: entry.id,
+            serverID: server.id,
+            title: entry.title,
+            seriesTitle: seriesTitle,
+            author: entry.author,
+            summary: entry.summary,
+            format: entry.detectedFormat,
+            remoteCoverURLString: entry.fullImageLink?.resolvedURL(relativeTo: feedBaseURL)?.absoluteString,
+            streamTemplateURLString: entry.pageStreamLink?.resolvedURL(relativeTo: feedBaseURL)?.absoluteString,
+            downloadURLString: entry.acquisitionLink?.resolvedURL(relativeTo: feedBaseURL)?.absoluteString,
+            totalPages: entry.pageCount ?? 0,
+            currentPage: max(0, (entry.lastReadPage ?? 1) - 1)
+        )
+        modelContext.insert(book)
+        try? modelContext.save()
+        return book
+    }
+}

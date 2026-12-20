@@ -1,0 +1,109 @@
+import Foundation
+import SwiftUI
+
+enum ReadingDirection: String, Codable, CaseIterable, Identifiable {
+    case leftToRight = "Left to Right"
+    case rightToLeft = "Right to Left (Manga)"
+
+    var id: String { rawValue }
+    var shortLabel: String {
+        self == .leftToRight ? "LTR" : "RTL"
+    }
+}
+
+enum ReadingLayout: String, Codable, CaseIterable, Identifiable {
+    case singlePage = "Single Page"
+    case doublePage = "Double Page (Landscape)"
+    case verticalScroll = "Vertical Scroll"
+
+    var id: String { rawValue }
+    var iconName: String {
+        switch self {
+        case .singlePage: return "doc"
+        case .doublePage: return "book"
+        case .verticalScroll: return "scroll"
+        }
+    }
+}
+
+enum ReaderBackground: String, Codable, CaseIterable, Identifiable {
+    case pureBlack = "Pure Black"
+    case charcoal = "Charcoal"
+    case warmPaper = "Warm Paper"
+    case white = "White"
+
+    var id: String { rawValue }
+
+    var color: Color {
+        switch self {
+        case .pureBlack: return .black
+        case .charcoal: return Color(red: 0.09, green: 0.09, blue: 0.10)
+        case .warmPaper: return Color(red: 0.96, green: 0.94, blue: 0.89)
+        case .white: return .white
+        }
+    }
+
+    var uiColor: UIColor {
+        UIColor(color)
+    }
+
+    var isLight: Bool {
+        self == .warmPaper || self == .white
+    }
+}
+
+enum GridDensity: String, Codable, CaseIterable, Identifiable {
+    case compact = "Compact"
+    case comfortable = "Comfortable"
+    case large = "Large"
+
+    var id: String { rawValue }
+
+    var minItemWidth: CGFloat {
+        switch self {
+        case .compact: return 130
+        case .comfortable: return 165
+        case .large: return 210
+        }
+    }
+}
+
+@Observable
+final class ReaderSettings {
+    static let shared = ReaderSettings()
+
+    private let defaults = UserDefaults.standard
+
+    var direction: ReadingDirection {
+        didSet { defaults.set(direction.rawValue, forKey: "reader.direction") }
+    }
+    var layout: ReadingLayout {
+        didSet { defaults.set(layout.rawValue, forKey: "reader.layout") }
+    }
+    var background: ReaderBackground {
+        didSet { defaults.set(background.rawValue, forKey: "reader.background") }
+    }
+    var coverPageSoloInDoubleMode: Bool {
+        didSet { defaults.set(coverPageSoloInDoubleMode, forKey: "reader.coverSolo") }
+    }
+    var showPageNumberOverlay: Bool {
+        didSet { defaults.set(showPageNumberOverlay, forKey: "reader.showPageOverlay") }
+    }
+    var gridDensity: GridDensity {
+        didSet { defaults.set(gridDensity.rawValue, forKey: "library.gridDensity") }
+    }
+    var streamMaxWidth: Int {
+        didSet { defaults.set(streamMaxWidth, forKey: "opds.streamMaxWidth") }
+    }
+
+    private init() {
+        self.direction = ReadingDirection(rawValue: defaults.string(forKey: "reader.direction") ?? "") ?? .leftToRight
+        self.layout = ReadingLayout(rawValue: defaults.string(forKey: "reader.layout") ?? "") ?? .doublePage
+        self.background = ReaderBackground(rawValue: defaults.string(forKey: "reader.background") ?? "") ?? .pureBlack
+        self.coverPageSoloInDoubleMode = defaults.object(forKey: "reader.coverSolo") as? Bool ?? true
+        self.showPageNumberOverlay = defaults.object(forKey: "reader.showPageOverlay") as? Bool ?? false
+        self.gridDensity = GridDensity(rawValue: defaults.string(forKey: "library.gridDensity") ?? "") ?? .comfortable
+        let savedWidth = defaults.integer(forKey: "opds.streamMaxWidth")
+        self.streamMaxWidth = savedWidth > 0 ? savedWidth : 2048
+    }
+}

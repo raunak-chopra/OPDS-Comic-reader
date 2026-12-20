@@ -1,0 +1,55 @@
+name: Build Koma IPA (SideStore)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 16
+        run: |
+          sudo xcode-select -s /Applications/Xcode_16.2.app/Contents/Developer 2>/dev/null || sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Resolve Swift Package dependencies
+        run: xcodebuild -resolvePackageDependencies -project Koma.xcodeproj -scheme Koma
+
+      - name: Build unsigned iOS app
+        run: |
+          xcodebuild build \
+            -project Koma.xcodeproj \
+            -scheme Koma \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO
+
+      - name: Package Koma.ipa
+        run: |
+          mkdir -p build/Payload
+          cp -R build/DerivedData/Build/Products/Release-iphoneos/Koma.app build/Payload/
+          cd build
+          zip -r -9 Koma.ipa Payload
+          ls -lh Koma.ipa
+
+      - name: Upload Koma.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Koma-iPad-IPA
+          path: build/Koma.ipa
+          retention-days: 30

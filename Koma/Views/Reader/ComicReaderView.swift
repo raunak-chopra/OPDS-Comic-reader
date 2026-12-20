@@ -1,0 +1,656 @@
+import SwiftUI
+import SwiftData
+import UIKit
+
+struct PageSpread: Identifiable, Hashable {
+    let id: Int // primary page index
+    let primaryIndex: Int
+    let secondaryIndex: Int?
+}
+
+struct ComicReaderView: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.modelContext) private var modelContext
+
+    let book: ComicBook
+    let credentials: ServerCredentials?
+
+    @State private var settings = ReaderSettings.shared
+    @State private var provider: ComicPageProvider?
+    @State private var loadError: String?
+    @State private var currentPageIndex: Int = 0
+    @State private var showHUD = true
+    @State private var showSettingsPopover = false
+    @State private var showThumbnailsSheet = false
+    @State private var screenBrightness: CGFloat = UIScreen.main.brightness
+
+    private var totalPages: Int {
+        provider?.pageCount ?? max(book.totalPages, 1)
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let isLandscape = geo.size.width > geo.size.height
+            let useDoubleSpread = settings.layout == .doublePage && isLandscape
+
+            ZStack {
+                settings.background.color
+                    .ignoresSafeArea()
+
+                if let loadError {
+                    errorStateView(loadError)
+                } else if let provider {
+                    if settings.layout == .verticalScroll {
+                        verticalReader(provider: provider)
+                    } else {
+                        pagedReader(provider: provider, doubleSpread: useDoubleSpread)
+                    }
+                } else {
+                    VStack(spacing: 14) {
+                        ProgressView()
+                            .tint(.white)
+                            .scaleEffect(1.2)
+                        Text("Opening \(book.title)...")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                // Subtle persistent page counter if enabled and HUD is hidden
+                if !showHUD && settings.showPageNumberOverlay && provider != nil {
+                    VStack {
+                        Spacer()
+                        Text("\(currentPageIndex + 1) / \(totalPages)")
+                            .font(.caption2.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.85))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(.black.opacity(0.55), in: Capsule())
+                            .padding(.bottom, 12)
+                    }
+                    .allowsHitTesting(false)
+                }
+
+                if showHUD {
+                    hudOverlay
+                        .transition(.opacity.animation(.easeInOut(duration: 0.2)))
+                }
+            }
+        }
+        .statusBarHidden(!showHUD)
+        .persistentSystemOverlays(showHUD ? .automatic : .hidden)
+        .task {
+            await openBook()
+        }
+        .onDisappear {
+            saveProgress()
+        }
+        .sheet(isPresented: $showThumbnailsSheet) {
+            if let provider {
+                PageThumbnailsSheet(
+                    provider: provider,
+                    currentPage: currentPageIndex,
+                    onSelectPage: { idx in
+                        currentPageIndex = idx
+                        showThumbnailsSheet = false
+                        saveProgress()
+                    }
+                )
+            }
+        }
+        // Hardware keyboard navigation for iPad Magic Keyboard
+        .focusable()
+        .onKeyPress(.rightArrow) {
+            stepForward(by: 1)
+            return .handled
+        }
+        .onKeyPress(.leftArrow) {
+            stepBackward(by: 1)
+            return .handled
+        }
+        .onKeyPress(.space) {
+            stepForward(by: 1)
+            return .handled
+        }
+        .onKeyPress(.escape) {
+            saveProgress()
+            dismiss()
+            return .handled
+        }
+    }
+
+    // MARK: - Paged Reader (Single & Landscape Double Spread)
+
+    private func pagedReader(provider: ComicPageProvider, doubleSpread: Bool) -> some View {
+        let spreads = buildSpreads(totalPages: provider.pageCount, doubleSpread: doubleSpread)
+        let selectedSpreadID = Binding<Int>(
+            get: {
+                spreadForPage(currentPageIndex, in: spreads)?.id ?? spreads.first?.id ?? 0
+            },
+            set: { newSpreadID in
+                if let spread = spreads.first(where: { $0.id == newSpreadID }) {
+                    currentPageIndex = spread.primaryIndex
+                    provider.prefetch(around: spread.primaryIndex)
+                    saveProgress()
+                }
+            }
+        )
+
+        return TabView(selection: selectedSpreadID) {
+            ForEach(spreads) { spread in
+                SpreadPageLoaderView(
+                    provider: provider,
+                    spread: spread,
+                    direction: settings.direction,
+                    background: settings.background,
+                    onTapZone: { zone in
+                        handleTapZone(zone, doubleSpread: doubleSpread)
+                    }
+                )
+                .tag(spread.id)
+            }
+        }
+        .tabViewStyle(.page(indexDisplayMode: .never))
+        .environment(\.layoutDirection, settings.direction == .rightToLeft ? .rightToLeft : .leftToRight)
+        .ignoresSafeArea()
+    }
+
+    // MARK: - Vertical Webtoon Reader
+
+    private func verticalReader(provider: ComicPageProvider) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView(.vertical, showsIndicators: false) {
+                LazyVStack(spacing: 2) {
+                    ForEach(0..<provider.pageCount, id: \.self) { index in
+                        VerticalPageCell(provider: provider, index: index)
+                            .id(index)
+                            .onAppear {
+                                currentPageIndex = index
+                                provider.prefetch(around: index)
+                            }
+                    }
+                }
+            }
+            .ignoresSafeArea()
+            .onTapGesture {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    showHUD.toggle()
+                }
+            }
+            .onAppear {
+                proxy.scrollTo(currentPageIndex, anchor: .top)
+            }
+        }
+    }
+
+    // MARK: - Floating Panels-Style HUD
+
+    private var hudOverlay: some View {
+        VStack {
+            // Top bar
+            HStack(spacing: 14) {
+                Button {
+                    saveProgress()
+                    dismiss()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.headline)
+                        .frame(width: 38, height: 38)
+                        .background(.ultraThinMaterial, in: Circle())
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(book.title)
+                        .font(.headline)
+                        .lineLimit(1)
+                    if !book.seriesTitle.isEmpty {
+                        Text(book.seriesTitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+
+                Spacer()
+
+                Button {
+                    showThumbnailsSheet = true
+                } label: {
+                    Image(systemName: "square.grid.3x3.fill")
+                        .font(.headline)
+                        .frame(width: 38, height: 38)
+                        .background(.ultraThinMaterial, in: Circle())
+                }
+
+                Button {
+                    showSettingsPopover.toggle()
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.headline)
+                        .frame(width: 38, height: 38)
+                        .background(.ultraThinMaterial, in: Circle())
+                }
+                .popover(isPresented: $showSettingsPopover) {
+                    readerSettingsPopover
+                }
+            }
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .padding(.horizontal, 20)
+            .padding(.top, 12)
+
+            Spacer()
+
+            // Bottom Scrubber bar
+            VStack(spacing: 10) {
+                HStack(spacing: 14) {
+                    Button {
+                        stepBackward(by: 1)
+                    } label: {
+                        Image(systemName: settings.direction == .rightToLeft ? "chevron.right" : "chevron.left")
+                            .font(.headline)
+                            .frame(width: 34, height: 34)
+                    }
+                    .disabled(currentPageIndex <= 0)
+
+                    Slider(
+                        value: Binding(
+                            get: { Double(currentPageIndex) },
+                            set: { newVal in
+                                let clamped = min(max(0, Int(round(newVal))), max(totalPages - 1, 0))
+                                if clamped != currentPageIndex {
+                                    currentPageIndex = clamped
+                                    provider?.prefetch(around: clamped)
+                                }
+                            }
+                        ),
+                        in: 0...Double(max(totalPages - 1, 1)),
+                        step: 1
+                    )
+                    .tint(Color.accentColor)
+                    .environment(\.layoutDirection, settings.direction == .rightToLeft ? .rightToLeft : .leftToRight)
+
+                    Button {
+                        stepForward(by: 1)
+                    } label: {
+                        Image(systemName: settings.direction == .rightToLeft ? "chevron.left" : "chevron.right")
+                            .font(.headline)
+                            .frame(width: 34, height: 34)
+                    }
+                    .disabled(currentPageIndex >= totalPages - 1)
+                }
+
+                HStack {
+                    Text(settings.direction.shortLabel)
+                        .font(.caption2.weight(.bold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.accentColor.opacity(0.2), in: Capsule())
+                        .foregroundStyle(Color.accentColor)
+
+                    Spacer()
+
+                    Text("Page \(currentPageIndex + 1) of \(totalPages)")
+                        .font(.subheadline.monospacedDigit().weight(.semibold))
+
+                    Spacer()
+
+                    Text("\(Int(round(Double(currentPageIndex + 1) / Double(max(totalPages, 1)) * 100)))%")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .padding(.horizontal, 24)
+            .padding(.bottom, 18)
+        }
+    }
+
+    // MARK: - Quick Reader Settings Popover
+
+    private var readerSettingsPopover: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text("Reader Options")
+                .font(.headline)
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Layout")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Picker("Layout", selection: $settings.layout) {
+                    ForEach(ReadingLayout.allCases) { layout in
+                        Label(layout.rawValue, systemImage: layout.iconName).tag(layout)
+                    }
+                }
+                .pickerStyle(.segmented)
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Direction")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Picker("Direction", selection: $settings.direction) {
+                    Text("Left → Right").tag(ReadingDirection.leftToRight)
+                    Text("Right → Left (Manga)").tag(ReadingDirection.rightToLeft)
+                }
+                .pickerStyle(.segmented)
+            }
+
+            if settings.layout == .doublePage {
+                Toggle("First Page Solo (Cover Offset)", isOn: $settings.coverPageSoloInDoubleMode)
+                    .font(.subheadline)
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Background")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 12) {
+                    ForEach(ReaderBackground.allCases) { bg in
+                        Button {
+                            settings.background = bg
+                        } label: {
+                            Circle()
+                                .fill(bg.color)
+                                .frame(width: 34, height: 34)
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(
+                                            settings.background == bg ? Color.accentColor : Color.gray.opacity(0.45),
+                                            lineWidth: settings.background == bg ? 3 : 1
+                                        )
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Image(systemName: "sun.min")
+                    Slider(value: $screenBrightness, in: 0.05...1.0)
+                        .onChange(of: screenBrightness) { _, newVal in
+                            UIScreen.main.brightness = newVal
+                        }
+                    Image(systemName: "sun.max.fill")
+                }
+                .foregroundStyle(.secondary)
+            }
+        }
+        .padding(20)
+        .frame(width: 340)
+    }
+
+    private func errorStateView(_ message: String) -> some View {
+        VStack(spacing: 16) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 44))
+                .foregroundStyle(.orange)
+            Text("Couldn't Open Comic")
+                .font(.title3.bold())
+                .foregroundStyle(.white)
+            Text(message)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 32)
+            Button("Close") { dismiss() }
+                .buttonStyle(.borderedProminent)
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func openBook() async {
+        do {
+            let loadedProvider = try ComicPageProviderFactory.makeProvider(for: book, credentials: credentials)
+            self.provider = loadedProvider
+            if book.totalPages != loadedProvider.pageCount {
+                book.totalPages = loadedProvider.pageCount
+            }
+            let startPage = min(max(0, book.currentPage), max(loadedProvider.pageCount - 1, 0))
+            self.currentPageIndex = startPage
+            book.lastReadAt = .now
+            try? modelContext.save()
+            loadedProvider.prefetch(around: startPage)
+        } catch {
+            self.loadError = error.localizedDescription
+        }
+    }
+
+    private func saveProgress() {
+        book.currentPage = currentPageIndex
+        book.lastReadAt = .now
+        if totalPages > 0 && currentPageIndex >= totalPages - 1 {
+            book.isCompleted = true
+        }
+        try? modelContext.save()
+    }
+
+    private func handleTapZone(_ zone: TapZone, doubleSpread: Bool) {
+        let step = doubleSpread ? 2 : 1
+        switch zone {
+        case .center:
+            withAnimation(.easeInOut(duration: 0.2)) {
+                showHUD.toggle()
+            }
+        case .left:
+            if settings.direction == .rightToLeft {
+                stepForward(by: step)
+            } else {
+                stepBackward(by: step)
+            }
+        case .right:
+            if settings.direction == .rightToLeft {
+                stepBackward(by: step)
+            } else {
+                stepForward(by: step)
+            }
+        }
+    }
+
+    private func stepForward(by delta: Int) {
+        let next = min(totalPages - 1, currentPageIndex + delta)
+        if next != currentPageIndex {
+            withAnimation(.easeInOut(duration: 0.18)) {
+                currentPageIndex = next
+            }
+            provider?.prefetch(around: next)
+            saveProgress()
+        }
+    }
+
+    private func stepBackward(by delta: Int) {
+        let prev = max(0, currentPageIndex - delta)
+        if prev != currentPageIndex {
+            withAnimation(.easeInOut(duration: 0.18)) {
+                currentPageIndex = prev
+            }
+            provider?.prefetch(around: prev)
+            saveProgress()
+        }
+    }
+
+    private func buildSpreads(totalPages: Int, doubleSpread: Bool) -> [PageSpread] {
+        guard totalPages > 0 else { return [] }
+        if !doubleSpread {
+            return (0..<totalPages).map { PageSpread(id: $0, primaryIndex: $0, secondaryIndex: nil) }
+        }
+        var result: [PageSpread] = []
+        var idx = 0
+        if settings.coverPageSoloInDoubleMode {
+            result.append(PageSpread(id: 0, primaryIndex: 0, secondaryIndex: nil))
+            idx = 1
+        }
+        while idx < totalPages {
+            let next = (idx + 1 < totalPages) ? idx + 1 : nil
+            result.append(PageSpread(id: idx, primaryIndex: idx, secondaryIndex: next))
+            idx += 2
+        }
+        return result
+    }
+
+    private func spreadForPage(_ page: Int, in spreads: [PageSpread]) -> PageSpread? {
+        spreads.first { $0.primaryIndex == page || $0.secondaryIndex == page }
+    }
+}
+
+// MARK: - Async Spread Loader Cell
+
+private struct SpreadPageLoaderView: View {
+    let provider: ComicPageProvider
+    let spread: PageSpread
+    let direction: ReadingDirection
+    let background: ReaderBackground
+    let onTapZone: (TapZone) -> Void
+
+    @State private var primaryImage: UIImage?
+    @State private var secondaryImage: UIImage?
+
+    var body: some View {
+        ZStack {
+            if primaryImage == nil {
+                ProgressView()
+                    .tint(background.isLight ? .gray : .white)
+            } else {
+                let leftImg: UIImage? = {
+                    if let secondaryImage {
+                        return direction == .rightToLeft ? secondaryImage : primaryImage
+                    }
+                    return primaryImage
+                }()
+                let rightImg: UIImage? = {
+                    if let secondaryImage {
+                        return direction == .rightToLeft ? primaryImage : secondaryImage
+                    }
+                    return nil
+                }()
+
+                ZoomableSpreadView(
+                    leftImage: leftImg,
+                    rightImage: rightImg,
+                    backgroundColor: background.uiColor,
+                    onTapZone: onTapZone
+                )
+            }
+        }
+        .task(id: spread) {
+            primaryImage = await provider.pageImage(at: spread.primaryIndex)
+            if let sec = spread.secondaryIndex {
+                secondaryImage = await provider.pageImage(at: sec)
+            } else {
+                secondaryImage = nil
+            }
+        }
+    }
+}
+
+// MARK: - Vertical Page Cell
+
+private struct VerticalPageCell: View {
+    let provider: ComicPageProvider
+    let index: Int
+    @State private var image: UIImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(maxWidth: .infinity)
+            } else {
+                Rectangle()
+                    .fill(Color.white.opacity(0.04))
+                    .frame(height: 600)
+                    .overlay(ProgressView().tint(.white))
+            }
+        }
+        .task(id: index) {
+            if image == nil {
+                image = await provider.pageImage(at: index)
+            }
+        }
+    }
+}
+
+// MARK: - Page Thumbnails Jump Sheet
+
+struct PageThumbnailsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let provider: ComicPageProvider
+    let currentPage: Int
+    let onSelectPage: (Int) -> Void
+
+    var body: some View {
+        NavigationStack {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 120, maximum: 160), spacing: 14)], spacing: 18) {
+                        ForEach(0..<provider.pageCount, id: \.self) { index in
+                            Button {
+                                onSelectPage(index)
+                            } label: {
+                                ThumbnailCell(provider: provider, index: index, isCurrent: index == currentPage)
+                            }
+                            .buttonStyle(.plain)
+                            .id(index)
+                        }
+                    }
+                    .padding(20)
+                }
+                .onAppear {
+                    proxy.scrollTo(currentPage, anchor: .center)
+                }
+            }
+            .navigationTitle("Pages (\(provider.pageCount))")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+private struct ThumbnailCell: View {
+    let provider: ComicPageProvider
+    let index: Int
+    let isCurrent: Bool
+    @State private var thumb: UIImage?
+
+    var body: some View {
+        VStack(spacing: 6) {
+            ZStack {
+                if let thumb {
+                    Image(uiImage: thumb)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                } else {
+                    Color.secondary.opacity(0.15)
+                }
+            }
+            .aspectRatio(0.67, contentMode: .fit)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(isCurrent ? Color.accentColor : Color.white.opacity(0.1), lineWidth: isCurrent ? 3 : 1)
+            )
+
+            Text("\(index + 1)")
+                .font(.caption.monospacedDigit().weight(isCurrent ? .bold : .regular))
+                .foregroundStyle(isCurrent ? Color.accentColor : .secondary)
+        }
+        .task(id: index) {
+            if thumb == nil {
+                thumb = await provider.thumbnailImage(at: index, maxPixelSize: 260)
+            }
+        }
+    }
+}
