@@ -9,6 +9,7 @@ struct ReadingNowView: View {
 
     let onOpenBook: (ComicBook) -> Void
     let onSelectServerTab: () -> Void
+    var onSelectServer: ((UUID) -> Void)? = nil
 
     private var continueReading: [ComicBook] {
         recentBooks.filter { $0.lastReadAt != nil && !$0.isCompleted }
@@ -179,7 +180,11 @@ struct ReadingNowView: View {
                 HStack(spacing: 14) {
                     ForEach(servers) { server in
                         Button {
-                            onSelectServerTab()
+                            if let onSelectServer {
+                                onSelectServer(server.id)
+                            } else {
+                                onSelectServerTab()
+                            }
                         } label: {
                             HStack(spacing: 12) {
                                 Image(systemName: "server.rack")

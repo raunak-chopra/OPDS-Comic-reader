@@ -33,6 +33,9 @@ enum PanelDetector {
         let srcW = cgImage.width
         let srcH = cgImage.height
         guard srcW > 0 && srcH > 0 else { return ([], false) }
+        // Skip extremely tall webtoon strips or ultra-wide banners
+        let aspect = Double(srcH) / Double(srcW)
+        guard aspect >= 0.3 && aspect <= 3.0 else { return ([], false) }
 
         let targetW = 360
         let targetH = max(1, Int(round(Double(srcH) * Double(targetW) / Double(srcW))))
@@ -278,12 +281,12 @@ enum PanelDetector {
             boxes.append(topLeftRect)
         }
 
-        // Remove boxes heavily contained inside larger boxes
+        // Remove boxes heavily contained inside larger boxes (guard against CGRect.null whose width/height is .infinity!)
         return boxes.filter { candidate in
             !boxes.contains { other in
-                other != candidate &&
-                other.area > candidate.area &&
-                other.intersection(candidate).area / max(candidate.area, 0.0001) > 0.75
+                guard other != candidate, other.area > candidate.area else { return false }
+                let overlap = other.intersection(candidate)
+                return !overlap.isNull && !overlap.isEmpty && (overlap.area / max(candidate.area, 0.0001) > 0.75)
             }
         }
     }

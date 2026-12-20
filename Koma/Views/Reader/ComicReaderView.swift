@@ -28,6 +28,7 @@ struct ComicReaderView: View {
     @State private var guidedPanelIndex: Int = 0
     @State private var guidedShowFullPage = false
     @State private var guidedPageImage: UIImage?
+    @State private var guidedLoadedPageIndex: Int? = nil
     @State private var landOnLastPanelNext = false
     @State private var showHUD = true
     @State private var hudHideTask: Task<Void, Never>? = nil
@@ -48,7 +49,8 @@ struct ComicReaderView: View {
     }
 
     private var isOnLastPage: Bool {
-        totalPages > 0 && currentPageIndex >= totalPages - 1
+        guard let provider, provider.pageCount > 0 else { return false }
+        return currentPageIndex >= provider.pageCount - 1
     }
 
     var body: some View {
@@ -246,15 +248,17 @@ struct ComicReaderView: View {
     // MARK: - Panel-by-Panel Guided View Reader
 
     private func guidedReader(provider: ComicPageProvider) -> some View {
+        let isShowingCurrentPage = (guidedLoadedPageIndex == currentPageIndex)
         let activeFocusRect: CGRect? = {
-            guard !guidedShowFullPage,
+            guard isShowingCurrentPage,
+                  !guidedShowFullPage,
                   guidedPanelIndex >= 0,
                   guidedPanelIndex < guidedPanels.count else { return nil }
             return guidedPanels[guidedPanelIndex]
         }()
 
         return ZStack {
-            if let img = guidedPageImage {
+            if isShowingCurrentPage, let img = guidedPageImage {
                 ZoomableSpreadView(
                     spreadKey: "guided-\(currentPageIndex)",
                     leftImage: img,
@@ -285,12 +289,14 @@ struct ComicReaderView: View {
     }
 
     private func loadGuidedPage(provider: ComicPageProvider, index: Int) async {
-        let img = await provider.pageImage(at: index)
-        guard !Task.isCancelled, index == currentPageIndex else { return }
         guidedPanels = []
         guidedPanelIndex = 0
         guidedShowFullPage = false
+        guidedLoadedPageIndex = nil
+        let img = await provider.pageImage(at: index)
+        guard !Task.isCancelled, index == currentPageIndex else { return }
         guidedPageImage = img
+        guidedLoadedPageIndex = (img != nil) ? index : nil
         guard let img else { return }
         let detected = await PanelDetector.detectPanels(in: img, direction: effectiveDirection)
         guard !Task.isCancelled, index == currentPageIndex else { return }
@@ -449,7 +455,10 @@ struct ComicReaderView: View {
 
                     Slider(
                         value: Binding(
-                            get: { Double(currentPageIndex) },
+                            get: {
+                                let upper = Double(max(totalPages - 1, 0))
+                                return min(max(0, Double(currentPageIndex)), upper)
+                            },
                             set: { newVal in
                                 let clamped = min(max(0, Int(round(newVal))), max(totalPages - 1, 0))
                                 if clamped != currentPageIndex {
@@ -667,10 +676,12 @@ struct ComicReaderView: View {
         widePageIndices = []
         verticalReaderReady = false
         guidedPageImage = nil
+        guidedLoadedPageIndex = nil
         guidedPanels = []
         guidedPanelIndex = 0
         guidedShowFullPage = false
         landOnLastPanelNext = false
+        currentPageIndex = min(max(0, book.currentPage), max(book.totalPages - 1, 0))
         showHUD = true
         let snapshot = ComicPageProviderFactory.BookSourceSnapshot(
             localFileURL: book.localFileURL,
@@ -712,9 +723,12 @@ struct ComicReaderView: View {
     }
 
     private func saveProgress(immediateSync: Bool = false) {
-        book.currentPage = currentPageIndex
+        // Never overwrite local or Komga read progress if the comic failed to open or is still loading.
+        guard let provider, provider.pageCount > 0 else { return }
+        let clampedPage = min(max(0, currentPageIndex), provider.pageCount - 1)
+        book.currentPage = clampedPage
         book.lastReadAt = .now
-        let completed = totalPages > 0 && currentPageIndex >= totalPages - 1
+        let completed = clampedPage >= provider.pageCount - 1
         if completed {
             book.isCompleted = true
         }
@@ -725,7 +739,7 @@ struct ComicReaderView: View {
            let komgaBookID = KomgaSyncService.extractKomgaBookID(from: book),
            let origin = KomgaSyncService.extractBaseOrigin(from: book.streamTemplateURLString ?? book.downloadURLString) {
             let bookID = book.id
-            let pageOneBased = currentPageIndex + 1
+            let pageOneBased = clampedPage + 1
             let creds = credentials
             Task {
                 await KomgaSyncService.shared.scheduleSync(

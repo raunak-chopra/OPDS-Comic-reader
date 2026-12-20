@@ -31,7 +31,8 @@ private struct QueuedDownloadJob {
     let entry: OPDSEntry
     let feedBaseURL: URL
     let seriesTitle: String
-    let server: OPDSServer
+    let serverID: UUID
+    let credentials: ServerCredentials
     let modelContext: ModelContext
 }
 
@@ -224,7 +225,8 @@ final class DownloadManager {
                 entry: entry,
                 feedBaseURL: feedBaseURL,
                 seriesTitle: seriesTitle,
-                server: server,
+                serverID: server.id,
+                credentials: ServerCredentials(server: server),
                 modelContext: modelContext
             )
         )
@@ -266,12 +268,12 @@ final class DownloadManager {
             return
         }
 
-        let credentials = ServerCredentials(server: job.server)
+        let credentials = job.credentials
         let format = entry.detectedFormat
         let ext = format == .cbr ? "cbr" : "cbz"
         let coverURL = entry.fullImageLink?.resolvedURL(relativeTo: job.feedBaseURL)
         let streamURL = entry.pageStreamLink?.resolvedTemplateString(relativeTo: job.feedBaseURL)
-        let serverID = job.server.id
+        let serverID = job.serverID
 
         let jobID = UUID()
         runningJobIDs[entry.id] = jobID

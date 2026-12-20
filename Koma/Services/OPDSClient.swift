@@ -134,8 +134,8 @@ actor CoverImageCache {
     private let cacheDirectory: URL
 
     private init() {
-        memoryCache.countLimit = 250
-        memoryCache.totalCostLimit = 120 * 1024 * 1024 // 120 MB
+        memoryCache.countLimit = 120
+        memoryCache.totalCostLimit = 80 * 1024 * 1024 // 80 MB decoded bitmap cap
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
         cacheDirectory = caches.appendingPathComponent("CoverCache", isDirectory: true)
         try? FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
@@ -149,7 +149,7 @@ actor CoverImageCache {
 
         let diskURL = cacheDirectory.appendingPathComponent(Self.hashKey(url.absoluteString) + ".img")
         if let data = try? Data(contentsOf: diskURL), let img = UIImage(data: data) {
-            memoryCache.setObject(img, forKey: key, cost: data.count)
+            memoryCache.setObject(img, forKey: key, cost: ComicImageFilter.estimatedBitmapBytes(for: img))
             return img
         }
 
@@ -157,7 +157,7 @@ actor CoverImageCache {
             let data = try await OPDSClient.shared.fetchImageData(url: url, credentials: credentials)
             guard let img = UIImage(data: data) else { return nil }
             try? data.write(to: diskURL, options: .atomic)
-            memoryCache.setObject(img, forKey: key, cost: data.count)
+            memoryCache.setObject(img, forKey: key, cost: ComicImageFilter.estimatedBitmapBytes(for: img))
             return img
         } catch {
             return nil

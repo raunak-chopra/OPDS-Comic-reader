@@ -109,6 +109,9 @@ struct RootTabView: View {
                     } else {
                         showingAddServer = true
                     }
+                },
+                onSelectServer: { serverID in
+                    selection = .server(serverID)
                 }
             )
         case .library:

@@ -47,7 +47,11 @@ struct OPDSBrowserView: View {
 
     private var downloadableBooksCount: Int {
         let downloadedIDs = Set(localBooks.filter { $0.isDownloaded }.map { $0.remoteID })
-        return bookEntries.filter { $0.acquisitionLink != nil && !downloadedIDs.contains($0.id) }.count
+        return bookEntries.filter {
+            $0.acquisitionLink != nil &&
+            !downloadedIDs.contains($0.id) &&
+            !downloadManager.isDownloading(remoteID: $0.id)
+        }.count
     }
 
     var body: some View {
@@ -382,9 +386,10 @@ struct OPDSBrowserView: View {
 
     private func performSearch() async {
         let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let allowed = CharacterSet.urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&+#=;/?"))
         guard !query.isEmpty,
               let template = searchTemplate,
-              let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let encoded = query.addingPercentEncoding(withAllowedCharacters: allowed),
               let url = URL(string: template.replacingOccurrences(of: "{searchTerms}", with: encoded)) else {
             return
         }
