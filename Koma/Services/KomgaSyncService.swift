@@ -5,8 +5,17 @@ import Foundation
 actor KomgaSyncService {
     static let shared = KomgaSyncService()
 
+    private struct PendingPayload {
+        let komgaBookID: String
+        let serverOrigin: String
+        let pageOneBased: Int
+        let completed: Bool
+        let credentials: ServerCredentials?
+    }
+
     private let session: URLSession
     private var pendingTasks: [UUID: Task<Void, Never>] = [:]
+    private var pendingPayloads: [UUID: PendingPayload] = [:]
 
     private init() {
         let config = URLSessionConfiguration.default
@@ -61,44 +70,63 @@ actor KomgaSyncService {
         credentials: ServerCredentials?,
         immediate: Bool = false
     ) {
+        let payload = PendingPayload(
+            komgaBookID: komgaBookID,
+            serverOrigin: serverOrigin,
+            pageOneBased: max(1, pageOneBased),
+            completed: completed,
+            credentials: credentials
+        )
+        pendingPayloads[bookID] = payload
         pendingTasks[bookID]?.cancel()
         pendingTasks[bookID] = Task {
             if !immediate {
                 try? await Task.sleep(for: .milliseconds(900))
             }
             guard !Task.isCancelled else { return }
-            await sendProgress(
-                komgaBookID: komgaBookID,
-                serverOrigin: serverOrigin,
-                pageOneBased: max(1, pageOneBased),
-                completed: completed,
-                credentials: credentials
-            )
+            pendingPayloads[bookID] = nil
+            pendingTasks[bookID] = nil
+            await sendProgress(payload)
         }
     }
 
-    private func sendProgress(
-        komgaBookID: String,
-        serverOrigin: String,
-        pageOneBased: Int,
-        completed: Bool,
-        credentials: ServerCredentials?
-    ) async {
-        let trimmed = serverOrigin.hasSuffix("/") ? String(serverOrigin.dropLast()) : serverOrigin
-        guard let url = URL(string: "\(trimmed)/api/v1/books/\(komgaBookID)/read-progress") else { return }
+    /// Immediately flushes all queued debounced syncs (called when app moves to background).
+    func flushPendingSyncs() async {
+        let toFlush = pendingPayloads
+        pendingPayloads.removeAll()
+        for (_, task) in pendingTasks {
+            task.cancel()
+        }
+        pendingTasks.removeAll()
+
+        for (_, payload) in toFlush {
+            await sendProgress(payload)
+        }
+    }
+
+    private func sendProgress(_ item: PendingPayload) async {
+        let trimmed = item.serverOrigin.hasSuffix("/") ? String(item.serverOrigin.dropLast()) : item.serverOrigin
+        guard let encodedID = item.komgaBookID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+              let url = URL(string: "\(trimmed)/api/v1/books/\(encodedID)/read-progress") else { return }
 
         var request = URLRequest(url: url)
         request.httpMethod = "PATCH"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        credentials?.applyAuth(to: &request)
+        item.credentials?.applyAuth(to: &request)
 
-        let payload: [String: Any] = [
-            "page": pageOneBased,
-            "completed": completed
+        let body: [String: Any] = [
+            "page": item.pageOneBased,
+            "completed": item.completed
         ]
-        request.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+        request.httpBody = try? JSONSerialization.data(withJSONObject: body)
 
-        // Best-effort silent sync: never interrupts reading if offline or non-Komga OPDS server.
-        _ = try? await session.data(for: request)
+        do {
+            let (_, response) = try await session.data(for: request)
+            if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode), http.statusCode != 404 {
+                AppLogger.sync.warning("Komga progress sync returned HTTP \(http.statusCode) for book \(item.komgaBookID, privacy: .public)")
+            }
+        } catch {
+            AppLogger.sync.debug("Komga progress sync skipped/failed: \(error.localizedDescription, privacy: .public)")
+        }
     }
 }

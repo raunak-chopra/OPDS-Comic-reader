@@ -112,8 +112,20 @@ private final class FileDownloadDelegate: NSObject, URLSessionDownloadDelegate, 
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        if let http = downloadTask.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            resumeOnce(.failure(OPDSError.httpError(http.statusCode)))
+        if let http = downloadTask.response as? HTTPURLResponse {
+            guard (200...299).contains(http.statusCode) else {
+                resumeOnce(.failure(OPDSError.httpError(http.statusCode)))
+                return
+            }
+            let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+            if contentType.contains("text/html") || contentType.contains("application/json") {
+                resumeOnce(.failure(PageProviderError.unreadableArchive))
+                return
+            }
+        }
+        let downloadedSize = (try? FileManager.default.attributesOfItem(atPath: location.path)[.size] as? Int64) ?? 0
+        guard downloadedSize > 0 else {
+            resumeOnce(.failure(OPDSError.emptyResponse))
             return
         }
         do {
@@ -145,8 +157,28 @@ final class DownloadManager {
     private var queue: [QueuedDownloadJob] = []
     private var runningTasks: [String: Task<Void, Never>] = [:]
     private var runningJobIDs: [String: UUID] = [:]
+    private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
 
     private init() {}
+
+    private func updateBackgroundTaskState() {
+        if !runningTasks.isEmpty && backgroundTaskID == .invalid {
+            backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "KomaDownloads") { [weak self] in
+                Task { @MainActor in
+                    self?.endBackgroundTask()
+                }
+            }
+        } else if runningTasks.isEmpty && backgroundTaskID != .invalid {
+            endBackgroundTask()
+        }
+    }
+
+    private func endBackgroundTask() {
+        if backgroundTaskID != .invalid {
+            UIApplication.shared.endBackgroundTask(backgroundTaskID)
+            backgroundTaskID = .invalid
+        }
+    }
 
     var activeCount: Int {
         activeDownloads.values.filter {
@@ -285,11 +317,21 @@ final class DownloadManager {
                     runningTasks[entry.id] = nil
                     runningJobIDs[entry.id] = nil
                 }
+                updateBackgroundTaskState()
                 pumpQueue()
             }
             let safeFileName = "\(UUID().uuidString).\(ext)"
-            let destinationURL = ComicBook.comicsDirectory.appendingPathComponent(safeFileName)
+            let destinationURL = LibraryStorage.comicsDirectory.appendingPathComponent(safeFileName)
+            var writtenCoverURL: URL?
             do {
+                guard LibraryStorage.hasAvailableDiskSpace(minimumBytes: 150 * 1024 * 1024) else {
+                    throw NSError(
+                        domain: "DownloadManager",
+                        code: -2,
+                        userInfo: [NSLocalizedDescriptionKey: "Not enough free storage on your iPad (at least 150 MB required)."]
+                    )
+                }
+
                 var request = URLRequest(url: downloadURL)
                 credentials.applyAuth(to: &request)
 
@@ -308,14 +350,20 @@ final class DownloadManager {
 
                 let fileSize = (try? FileManager.default.attributesOfItem(atPath: destinationURL.path)[.size] as? Int64) ?? 0
 
-                // Cache cover image locally in background
+                // Cache cover image locally in background; only record filename if write succeeds.
                 var coverFileName: String?
                 if let coverURL,
-                   let coverData = try? await OPDSClient.shared.fetchImageData(url: coverURL, credentials: credentials) {
+                   let coverData = try? await OPDSClient.shared.fetchImageData(url: coverURL, credentials: credentials),
+                   UIImage(data: coverData) != nil {
                     let cName = "\(UUID().uuidString).jpg"
-                    let cURL = ComicBook.coversDirectory.appendingPathComponent(cName)
-                    try? coverData.write(to: cURL, options: .atomic)
-                    coverFileName = cName
+                    let cURL = LibraryStorage.coversDirectory.appendingPathComponent(cName)
+                    do {
+                        try coverData.write(to: cURL, options: .atomic)
+                        coverFileName = cName
+                        writtenCoverURL = cURL
+                    } catch {
+                        AppLogger.download.warning("Failed saving cover for \(entry.title, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                    }
                 }
 
                 // Count pages off the main thread
@@ -323,16 +371,21 @@ final class DownloadManager {
                     Self.countPages(at: destinationURL, format: format)
                 }.value ?? entry.pageCount ?? 0
 
+                guard !Task.isCancelled else {
+                    throw CancellationError()
+                }
+
                 // Upsert ComicBook in SwiftData on MainActor
                 let descriptor = FetchDescriptor<ComicBook>(predicate: #Predicate { $0.remoteID == entryID })
-                if let existing = try? job.modelContext.fetch(descriptor).first {
+                var oldFilesToDelete: [URL] = []
+                if let existing = try job.modelContext.fetch(descriptor).first {
                     if let oldURL = existing.localFileURL, oldURL != destinationURL {
-                        try? FileManager.default.removeItem(at: oldURL)
+                        oldFilesToDelete.append(oldURL)
                     }
                     existing.localFileName = safeFileName
                     if let coverFileName {
                         if let oldCover = existing.localCoverURL {
-                            try? FileManager.default.removeItem(at: oldCover)
+                            oldFilesToDelete.append(oldCover)
                         }
                         existing.localCoverFileName = coverFileName
                     }
@@ -359,19 +412,29 @@ final class DownloadManager {
                     )
                     job.modelContext.insert(book)
                 }
-                try? job.modelContext.save()
+                try job.modelContext.save()
+
+                // Only remove superseded files after SwiftData save succeeds.
+                for oldURL in oldFilesToDelete {
+                    LibraryStorage.removeFileIfExists(at: oldURL)
+                }
 
                 if runningJobIDs[entry.id] == jobID {
                     activeDownloads[entry.id] = nil
                 }
             } catch {
-                try? FileManager.default.removeItem(at: destinationURL)
+                LibraryStorage.removeFileIfExists(at: destinationURL)
+                if let writtenCoverURL {
+                    LibraryStorage.removeFileIfExists(at: writtenCoverURL)
+                }
                 if !Task.isCancelled && runningJobIDs[entry.id] == jobID {
+                    AppLogger.download.error("Download failed for \(entry.title, privacy: .public): \(error.localizedDescription, privacy: .public)")
                     activeDownloads[entry.id]?.state = .failed(error.localizedDescription)
                 }
             }
         }
         runningTasks[entry.id] = task
+        updateBackgroundTaskState()
     }
 
     private nonisolated static func countPages(at url: URL, format: ComicFormat) -> Int? {

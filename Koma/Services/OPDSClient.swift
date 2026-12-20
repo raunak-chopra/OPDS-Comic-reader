@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import UIKit
 
 struct ServerCredentials: Sendable {
@@ -132,13 +133,20 @@ actor CoverImageCache {
 
     private let memoryCache = NSCache<NSString, UIImage>()
     private let cacheDirectory: URL
+    private let maxDiskCacheBytes: Int64 = 250 * 1024 * 1024 // 250 MB disk cap
+    private var writesSinceTrim = 0
 
     private init() {
         memoryCache.countLimit = 120
         memoryCache.totalCostLimit = 80 * 1024 * 1024 // 80 MB decoded bitmap cap
-        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory())
         cacheDirectory = caches.appendingPathComponent("CoverCache", isDirectory: true)
-        try? FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+        do {
+            try FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+        } catch {
+            AppLogger.storage.error("Failed creating CoverCache: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     func image(for url: URL, credentials: ServerCredentials?) async -> UIImage? {
@@ -147,8 +155,10 @@ actor CoverImageCache {
             return cached
         }
 
-        let diskURL = cacheDirectory.appendingPathComponent(Self.hashKey(url.absoluteString) + ".img")
+        let diskURL = cacheDirectory.appendingPathComponent(Self.sha256Key(url.absoluteString) + ".img")
         if let data = try? Data(contentsOf: diskURL), let img = UIImage(data: data) {
+            // Touch modification date for LRU-style disk trimming
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: diskURL.path)
             memoryCache.setObject(img, forKey: key, cost: ComicImageFilter.estimatedBitmapBytes(for: img))
             return img
         }
@@ -156,18 +166,35 @@ actor CoverImageCache {
         do {
             let data = try await OPDSClient.shared.fetchImageData(url: url, credentials: credentials)
             guard let img = UIImage(data: data) else { return nil }
-            try? data.write(to: diskURL, options: .atomic)
+            do {
+                try data.write(to: diskURL, options: .atomic)
+                writesSinceTrim += 1
+                if writesSinceTrim >= 25 {
+                    writesSinceTrim = 0
+                    trimDiskCacheIfNeeded()
+                }
+            } catch {
+                AppLogger.storage.warning("Failed writing cover cache file: \(error.localizedDescription, privacy: .public)")
+            }
             memoryCache.setObject(img, forKey: key, cost: ComicImageFilter.estimatedBitmapBytes(for: img))
             return img
         } catch {
+            AppLogger.opds.debug("Cover fetch failed for \(url.lastPathComponent, privacy: .public): \(error.localizedDescription, privacy: .public)")
             return nil
         }
     }
 
     func clearCache() {
         memoryCache.removeAllObjects()
-        try? FileManager.default.removeItem(at: cacheDirectory)
-        try? FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+        writesSinceTrim = 0
+        do {
+            if FileManager.default.fileExists(atPath: cacheDirectory.path) {
+                try FileManager.default.removeItem(at: cacheDirectory)
+            }
+            try FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+        } catch {
+            AppLogger.storage.error("Failed clearing cover cache: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     func cacheSizeBytes() -> Int64 {
@@ -183,11 +210,42 @@ actor CoverImageCache {
         return total
     }
 
-    private static func hashKey(_ str: String) -> String {
-        var hash: UInt64 = 5381
-        for byte in str.utf8 {
-            hash = ((hash << 5) &+ hash) &+ UInt64(byte)
+    private func trimDiskCacheIfNeeded() {
+        let fm = FileManager.default
+        guard let urls = try? fm.contentsOfDirectory(
+            at: cacheDirectory,
+            includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+
+        struct Entry {
+            let url: URL
+            let size: Int64
+            let modified: Date
         }
-        return String(hash, radix: 16)
+
+        var entries: [Entry] = []
+        var total: Int64 = 0
+        for url in urls {
+            let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+            let size = Int64(values?.fileSize ?? 0)
+            let modified = values?.contentModificationDate ?? .distantPast
+            entries.append(Entry(url: url, size: size, modified: modified))
+            total += size
+        }
+
+        guard total > maxDiskCacheBytes else { return }
+        let target = Int64(Double(maxDiskCacheBytes) * 0.8)
+        for entry in entries.sorted(by: { $0.modified < $1.modified }) {
+            if total <= target { break }
+            if (try? fm.removeItem(at: entry.url)) != nil {
+                total -= entry.size
+            }
+        }
+    }
+
+    private static func sha256Key(_ str: String) -> String {
+        let digest = SHA256.hash(data: Data(str.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
     }
 }

@@ -95,7 +95,7 @@ enum ComicFormat: String, Codable {
 final class ComicBook {
     @Attribute(.unique) var id: UUID
     /// Stable remote OPDS entry identifier (to match downloads / streaming progress).
-    var remoteID: String
+    @Attribute(.unique) var remoteID: String
     var serverID: UUID?
     var title: String
     var seriesTitle: String
@@ -158,19 +158,8 @@ final class ComicBook {
         !isCompleted && (currentPage > 0 || lastReadAt != nil)
     }
 
-    static let comicsDirectory: URL = {
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
-        let dir = docs.appendingPathComponent("Comics", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }()
-
-    static let coversDirectory: URL = {
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
-        let dir = docs.appendingPathComponent("Covers", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }()
+    static var comicsDirectory: URL { LibraryStorage.comicsDirectory }
+    static var coversDirectory: URL { LibraryStorage.coversDirectory }
 
     init(
         id: UUID = UUID(),

@@ -58,8 +58,8 @@ targets:
           NSAllowsArbitraryLoads: true
           NSAllowsLocalNetworking: true
         NSLocalNetworkUsageDescription: "Koma connects to your local OPDS / Komga comic server on your network."
-        UIFileSharingEnabled: true
-        LSSupportsOpeningDocumentsInPlace: true
+        UIFileSharingEnabled: false
+        LSSupportsOpeningDocumentsInPlace: false
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.koma.reader

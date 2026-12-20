@@ -11,6 +11,7 @@ struct PageSpread: Identifiable, Hashable {
 struct ComicReaderView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.scenePhase) private var scenePhase
 
     let book: ComicBook
     let credentials: ServerCredentials?
@@ -35,6 +36,8 @@ struct ComicReaderView: View {
     @State private var showSettingsPopover = false
     @State private var showThumbnailsSheet = false
     @State private var screenBrightness: CGFloat = UIScreen.main.brightness
+    @State private var originalBrightness: CGFloat? = nil
+    @State private var didAdjustBrightness = false
 
     private var totalPages: Int {
         provider?.pageCount ?? max(book.totalPages, 1)
@@ -146,10 +149,23 @@ struct ComicReaderView: View {
         .task(id: book.id) {
             await openBook()
         }
+        .onAppear {
+            if originalBrightness == nil {
+                originalBrightness = UIScreen.main.brightness
+            }
+        }
         .onDisappear {
             hudHideTask?.cancel()
             hudHideTask = nil
             saveProgress(immediateSync: true)
+            if didAdjustBrightness, let originalBrightness {
+                UIScreen.main.brightness = originalBrightness
+            }
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .inactive || newPhase == .background {
+                saveProgress(immediateSync: true)
+            }
         }
         .sheet(isPresented: $showThumbnailsSheet) {
             if let provider {
@@ -637,6 +653,7 @@ struct ComicReaderView: View {
                         Image(systemName: "sun.min")
                         Slider(value: $screenBrightness, in: 0.05...1.0)
                             .onChange(of: screenBrightness) { _, newVal in
+                                didAdjustBrightness = true
                                 UIScreen.main.brightness = newVal
                             }
                         Image(systemName: "sun.max.fill")

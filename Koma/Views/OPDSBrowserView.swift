@@ -20,6 +20,7 @@ struct OPDSBrowserView: View {
     @State private var isLoadingMore = false
     @State private var errorMessage: String?
     @State private var selectedBookEntry: OPDSEntry?
+    @State private var pendingBookToOpen: ComicBook?
 
     private let downloadManager = DownloadManager.shared
     private let settings = ReaderSettings.shared
@@ -143,7 +144,12 @@ struct OPDSBrowserView: View {
                 await loadFeed(url: feedURL, reset: true)
             }
         }
-        .sheet(item: $selectedBookEntry) { entry in
+        .sheet(item: $selectedBookEntry, onDismiss: {
+            if let book = pendingBookToOpen {
+                pendingBookToOpen = nil
+                onOpenBook(book)
+            }
+        }) { entry in
             OPDSBookDetailSheet(
                 entry: entry,
                 feedBaseURL: currentBaseURL,
@@ -151,18 +157,12 @@ struct OPDSBrowserView: View {
                 server: server,
                 existingBook: localBooks.first { $0.remoteID == entry.id },
                 onStreamNow: { book in
+                    pendingBookToOpen = book
                     selectedBookEntry = nil
-                    Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(350))
-                        onOpenBook(book)
-                    }
                 },
                 onOpenDownloaded: { book in
+                    pendingBookToOpen = book
                     selectedBookEntry = nil
-                    Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(350))
-                        onOpenBook(book)
-                    }
                 }
             )
             .presentationDetents([.medium, .large])

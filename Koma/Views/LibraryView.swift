@@ -167,7 +167,9 @@ struct LibraryView: View {
                         ComicCardView(book: single, credentials: credentials(for: single))
                     }
                     .buttonStyle(.plain)
-                    .contextMenu { bookContextMenu(for: single) }
+                    .contextMenu {
+                        ComicBookContextMenu(book: single, onOpenBook: onOpenBook)
+                    }
                 } else {
                     NavigationLink {
                         SeriesDetailView(
@@ -266,7 +268,7 @@ struct LibraryView: View {
                 }
                 .buttonStyle(.plain)
                 .contextMenu {
-                    bookContextMenu(for: book)
+                    ComicBookContextMenu(book: book, onOpenBook: onOpenBook)
                 }
             }
         }
@@ -301,8 +303,18 @@ struct LibraryView: View {
         }
     }
 
-    @ViewBuilder
-    private func bookContextMenu(for book: ComicBook) -> some View {
+    private func credentials(for book: ComicBook) -> ServerCredentials? {
+        guard let sid = book.serverID, let server = servers.first(where: { $0.id == sid }) else { return nil }
+        return ServerCredentials(server: server)
+    }
+}
+
+private struct ComicBookContextMenu: View {
+    @Environment(\.modelContext) private var modelContext
+    let book: ComicBook
+    let onOpenBook: (ComicBook) -> Void
+
+    var body: some View {
         Button {
             onOpenBook(book)
         } label: {
@@ -313,7 +325,7 @@ struct LibraryView: View {
             Button {
                 book.isCompleted = false
                 book.currentPage = 0
-                try? modelContext.save()
+                saveContext()
             } label: {
                 Label("Mark as Unread", systemImage: "circle")
             }
@@ -321,7 +333,7 @@ struct LibraryView: View {
             Button {
                 book.isCompleted = true
                 if book.totalPages > 0 { book.currentPage = book.totalPages - 1 }
-                try? modelContext.save()
+                saveContext()
             } label: {
                 Label("Mark as Completed", systemImage: "checkmark.circle")
             }
@@ -331,7 +343,7 @@ struct LibraryView: View {
             Button {
                 book.currentPage = 0
                 book.isCompleted = false
-                try? modelContext.save()
+                saveContext()
             } label: {
                 Label("Reset Progress", systemImage: "arrow.counterclockwise")
             }
@@ -340,31 +352,27 @@ struct LibraryView: View {
         Divider()
 
         Button(role: .destructive) {
-            deleteBook(book)
+            LibraryStorage.deleteBookFiles(
+                localFileName: book.localFileName,
+                localCoverFileName: book.localCoverFileName
+            )
+            modelContext.delete(book)
+            saveContext()
         } label: {
             Label(book.isDownloaded ? "Delete Download" : "Remove from Library", systemImage: "trash")
         }
     }
 
-    private func deleteBook(_ book: ComicBook) {
-        if let fileURL = book.localFileURL {
-            try? FileManager.default.removeItem(at: fileURL)
+    private func saveContext() {
+        do {
+            try modelContext.save()
+        } catch {
+            AppLogger.storage.error("Failed saving book state: \(error.localizedDescription, privacy: .public)")
         }
-        if let coverURL = book.localCoverURL {
-            try? FileManager.default.removeItem(at: coverURL)
-        }
-        modelContext.delete(book)
-        try? modelContext.save()
-    }
-
-    private func credentials(for book: ComicBook) -> ServerCredentials? {
-        guard let sid = book.serverID, let server = servers.first(where: { $0.id == sid }) else { return nil }
-        return ServerCredentials(server: server)
     }
 }
 
 private struct SeriesDetailView: View {
-    @Environment(\.modelContext) private var modelContext
     @Query private var allBooks: [ComicBook]
     @Query private var servers: [OPDSServer]
 
@@ -404,33 +412,7 @@ private struct SeriesDetailView: View {
                             }
                             .buttonStyle(.plain)
                             .contextMenu {
-                                Button { onOpenBook(book) } label: { Label("Read", systemImage: "book.open") }
-                                if book.isCompleted {
-                                    Button {
-                                        book.isCompleted = false
-                                        book.currentPage = 0
-                                        try? modelContext.save()
-                                    } label: { Label("Mark as Unread", systemImage: "circle") }
-                                } else {
-                                    Button {
-                                        book.isCompleted = true
-                                        if book.totalPages > 0 { book.currentPage = book.totalPages - 1 }
-                                        try? modelContext.save()
-                                    } label: { Label("Mark as Completed", systemImage: "checkmark.circle") }
-                                }
-                                if book.currentPage > 0 {
-                                    Button {
-                                        book.currentPage = 0
-                                        book.isCompleted = false
-                                        try? modelContext.save()
-                                    } label: { Label("Reset Progress", systemImage: "arrow.counterclockwise") }
-                                }
-                                Divider()
-                                Button(role: .destructive) {
-                                    deleteBook(book)
-                                } label: {
-                                    Label(book.isDownloaded ? "Delete Download" : "Remove", systemImage: "trash")
-                                }
+                                ComicBookContextMenu(book: book, onOpenBook: onOpenBook)
                             }
                         }
                     }
@@ -440,17 +422,6 @@ private struct SeriesDetailView: View {
         }
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle(seriesTitle)
-    }
-
-    private func deleteBook(_ book: ComicBook) {
-        if let fileURL = book.localFileURL {
-            try? FileManager.default.removeItem(at: fileURL)
-        }
-        if let coverURL = book.localCoverURL {
-            try? FileManager.default.removeItem(at: coverURL)
-        }
-        modelContext.delete(book)
-        try? modelContext.save()
     }
 
     private func credentials(for book: ComicBook) -> ServerCredentials? {
