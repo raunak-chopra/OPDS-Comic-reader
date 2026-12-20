@@ -45,7 +45,7 @@ enum ReaderColorFilter: String, Codable, CaseIterable, Identifiable {
         case .none: return "circle.lefthalf.filled"
         case .warmPaper: return "sun.haze.fill"
         case .invert: return "moon.fill"
-        case .highContrast: return "contrast"
+        case .highContrast: return "circle.righthalf.filled"
         }
     }
 }

@@ -35,6 +35,72 @@ private struct QueuedDownloadJob {
     let modelContext: ModelContext
 }
 
+/// Off-main-thread URLSessionDownloadDelegate that streams comic archives directly to disk at full Wi-Fi speed.
+private final class FileDownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    private let onProgress: @Sendable (Int64, Int64) -> Void
+    private var continuation: CheckedContinuation<URL, Error>?
+    private var destinationURL: URL
+    private var lastReportTime: TimeInterval = 0
+
+    init(destinationURL: URL, onProgress: @escaping @Sendable (Int64, Int64) -> Void) {
+        self.destinationURL = destinationURL
+        self.onProgress = onProgress
+    }
+
+    func start(request: URLRequest) async throws -> URL {
+        let session = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                self.continuation = cont
+                let task = session.downloadTask(with: request)
+                task.resume()
+            }
+        } onCancel: {
+            session.invalidateAndCancel()
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didWriteData bytesWritten: Int64,
+        totalBytesWritten: Int64,
+        totalBytesExpectedToWrite: Int64
+    ) {
+        let now = Date().timeIntervalSinceReferenceDate
+        if now - lastReportTime > 0.12 {
+            lastReportTime = now
+            onProgress(totalBytesWritten, totalBytesExpectedToWrite)
+        }
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        if let http = downloadTask.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            continuation?.resume(throwing: OPDSError.httpError(http.statusCode))
+            continuation = nil
+            return
+        }
+        do {
+            if FileManager.default.fileExists(atPath: destinationURL.path) {
+                try FileManager.default.removeItem(at: destinationURL)
+            }
+            try FileManager.default.moveItem(at: location, to: destinationURL)
+            continuation?.resume(returning: destinationURL)
+        } catch {
+            continuation?.resume(throwing: error)
+        }
+        continuation = nil
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error, let cont = continuation {
+            cont.resume(throwing: error)
+            continuation = nil
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class DownloadManager {
@@ -130,7 +196,6 @@ final class DownloadManager {
         pumpQueue()
     }
 
-    /// Batch-queues an entire series of OPDS entries (skipping any already downloaded).
     func downloadBatch(
         entries: [OPDSEntry],
         existingLocalIDs: Set<String>,
@@ -180,51 +245,27 @@ final class DownloadManager {
                 runningTasks[entry.id] = nil
                 pumpQueue()
             }
+            let safeFileName = "\(UUID().uuidString).\(ext)"
+            let destinationURL = ComicBook.comicsDirectory.appendingPathComponent(safeFileName)
             do {
                 var request = URLRequest(url: downloadURL)
                 credentials.applyAuth(to: &request)
 
-                let (asyncBytes, response) = try await URLSession.shared.bytes(for: request)
-                guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-                    throw OPDSError.httpError((response as? HTTPURLResponse)?.statusCode ?? 0)
-                }
-
-                let expectedLength = http.expectedContentLength
-                let safeFileName = "\(UUID().uuidString).\(ext)"
-                let destinationURL = ComicBook.comicsDirectory.appendingPathComponent(safeFileName)
-
-                FileManager.default.createFile(atPath: destinationURL.path, contents: nil)
-                let handle = try FileHandle(forWritingTo: destinationURL)
-                defer { try? handle.close() }
-
-                var buffer = Data()
-                buffer.reserveCapacity(128 * 1024)
-                var received: Int64 = 0
-                var lastReport = Date.distantPast
-
-                for try await byte in asyncBytes {
-                    if Task.isCancelled {
-                        try? FileManager.default.removeItem(at: destinationURL)
-                        return
-                    }
-                    buffer.append(byte)
-                    received += 1
-                    if buffer.count >= 64 * 1024 {
-                        try handle.write(contentsOf: buffer)
-                        buffer.removeAll(keepingCapacity: true)
-                        if Date().timeIntervalSince(lastReport) > 0.12 {
-                            lastReport = Date()
-                            let frac = expectedLength > 0 ? min(0.99, Double(received) / Double(expectedLength)) : 0.25
-                            activeDownloads[entry.id]?.state = .downloading(progress: frac)
-                            activeDownloads[entry.id]?.bytesReceived = received
-                            activeDownloads[entry.id]?.totalBytes = max(expectedLength, received)
-                        }
+                let entryID = entry.id
+                let delegate = FileDownloadDelegate(destinationURL: destinationURL) { received, expected in
+                    let frac = expected > 0 ? min(0.99, Double(received) / Double(expected)) : 0.25
+                    Task { @MainActor in
+                        DownloadManager.shared.activeDownloads[entryID]?.state = .downloading(progress: frac)
+                        DownloadManager.shared.activeDownloads[entryID]?.bytesReceived = received
+                        DownloadManager.shared.activeDownloads[entryID]?.totalBytes = max(expected, received)
                     }
                 }
-                if !buffer.isEmpty {
-                    try handle.write(contentsOf: buffer)
-                }
 
+                _ = try await delegate.start(request: request)
+
+                let fileSize = (try? FileManager.default.attributesOfItem(atPath: destinationURL.path)[.size] as? Int64) ?? 0
+
+                // Cache cover image locally in background
                 var coverFileName: String?
                 if let coverURL,
                    let coverData = try? await OPDSClient.shared.fetchImageData(url: coverURL, credentials: credentials) {
@@ -234,9 +275,12 @@ final class DownloadManager {
                     coverFileName = cName
                 }
 
-                let detectedPages = Self.countPages(at: destinationURL, format: format) ?? entry.pageCount ?? 0
+                // Count pages off the main thread
+                let detectedPages = await Task.detached(priority: .utility) {
+                    Self.countPages(at: destinationURL, format: format)
+                }.value ?? entry.pageCount ?? 0
 
-                let entryID = entry.id
+                // Upsert ComicBook in SwiftData on MainActor
                 let descriptor = FetchDescriptor<ComicBook>(predicate: #Predicate { $0.remoteID == entryID })
                 if let existing = try? job.modelContext.fetch(descriptor).first {
                     if let oldURL = existing.localFileURL, oldURL != destinationURL {
@@ -244,7 +288,7 @@ final class DownloadManager {
                     }
                     existing.localFileName = safeFileName
                     if let coverFileName { existing.localCoverFileName = coverFileName }
-                    existing.fileSizeBytes = received
+                    existing.fileSizeBytes = fileSize
                     if detectedPages > 0 { existing.totalPages = detectedPages }
                     existing.format = format
                 } else {
@@ -261,7 +305,7 @@ final class DownloadManager {
                         remoteCoverURLString: coverURL?.absoluteString,
                         streamTemplateURLString: streamURL,
                         downloadURLString: downloadURL.absoluteString,
-                        fileSizeBytes: received,
+                        fileSizeBytes: fileSize,
                         totalPages: detectedPages,
                         currentPage: max(0, (entry.lastReadPage ?? 1) - 1)
                     )
@@ -271,6 +315,7 @@ final class DownloadManager {
 
                 activeDownloads[entry.id] = nil
             } catch {
+                try? FileManager.default.removeItem(at: destinationURL)
                 if !Task.isCancelled {
                     activeDownloads[entry.id]?.state = .failed(error.localizedDescription)
                 }

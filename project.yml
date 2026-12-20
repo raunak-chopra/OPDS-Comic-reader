@@ -31,6 +31,8 @@ targets:
     deploymentTarget: "17.0"
     sources:
       - path: Koma
+        excludes:
+          - Resources/Info.plist
     info:
       path: Koma/Resources/Info.plist
       properties:

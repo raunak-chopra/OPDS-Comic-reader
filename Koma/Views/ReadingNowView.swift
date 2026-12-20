@@ -80,6 +80,7 @@ struct ReadingNowView: View {
             .blur(radius: 36)
             .opacity(0.28)
             .clipped()
+            .allowsHitTesting(false)
 
             HStack(spacing: 16) {
                 ComicCoverImage(

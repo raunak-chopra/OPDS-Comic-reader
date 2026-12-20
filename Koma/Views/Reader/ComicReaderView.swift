@@ -21,6 +21,7 @@ struct ComicReaderView: View {
     @State private var provider: ComicPageProvider?
     @State private var loadError: String?
     @State private var currentPageIndex: Int = 0
+    @State private var widePageIndices: Set<Int> = []
     @State private var showHUD = true
     @State private var showSettingsPopover = false
     @State private var showThumbnailsSheet = false
@@ -150,6 +151,7 @@ struct ComicReaderView: View {
             }
         }
         .focusable()
+        .focusEffectDisabled()
         .onKeyPress(.rightArrow) {
             if effectiveDirection == .rightToLeft { stepBackward(by: 1) } else { stepForward(by: 1) }
             return .handled
@@ -172,7 +174,11 @@ struct ComicReaderView: View {
     // MARK: - Paged Reader (Single & Landscape Double Spread)
 
     private func pagedReader(provider: ComicPageProvider, doubleSpread: Bool) -> some View {
-        let spreads = buildSpreads(totalPages: provider.pageCount, doubleSpread: doubleSpread)
+        let spreads = buildSpreads(
+            totalPages: provider.pageCount,
+            doubleSpread: doubleSpread,
+            widePages: settings.smartWidePageDetection ? widePageIndices : []
+        )
         let selectedSpreadID = Binding<Int>(
             get: {
                 spreadForPage(currentPageIndex, in: spreads)?.id ?? spreads.first?.id ?? 0
@@ -193,8 +199,12 @@ struct ComicReaderView: View {
                     spread: spread,
                     direction: effectiveDirection,
                     pageFit: settings.pageFit,
-                    smartWidePage: settings.smartWidePageDetection,
                     background: settings.background,
+                    onDetectWidePage: { wideIdx in
+                        if !widePageIndices.contains(wideIdx) {
+                            widePageIndices.insert(wideIdx)
+                        }
+                    },
                     onTapZone: { zone in
                         handleTapZone(zone, doubleSpread: doubleSpread)
                     }
@@ -500,6 +510,7 @@ struct ComicReaderView: View {
     private func openBook() async {
         provider = nil
         loadError = nil
+        widePageIndices = []
         do {
             let loadedProvider = try ComicPageProviderFactory.makeProvider(for: book, credentials: credentials)
             self.provider = loadedProvider
@@ -511,6 +522,16 @@ struct ComicReaderView: View {
             book.lastReadAt = .now
             try? modelContext.save()
             loadedProvider.prefetch(around: startPage)
+
+            // Auto-hide HUD cleanly after 2.2s if user isn't in settings/thumbnails
+            Task {
+                try? await Task.sleep(for: .milliseconds(2200))
+                if !showSettingsPopover && !showThumbnailsSheet && showHUD {
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        showHUD = false
+                    }
+                }
+            }
         } catch {
             self.loadError = error.localizedDescription
         }
@@ -590,7 +611,7 @@ struct ComicReaderView: View {
         }
     }
 
-    private func buildSpreads(totalPages: Int, doubleSpread: Bool) -> [PageSpread] {
+    private func buildSpreads(totalPages: Int, doubleSpread: Bool, widePages: Set<Int>) -> [PageSpread] {
         guard totalPages > 0 else { return [] }
         if !doubleSpread {
             return (0..<totalPages).map { PageSpread(id: $0, primaryIndex: $0, secondaryIndex: nil) }
@@ -602,9 +623,19 @@ struct ComicReaderView: View {
             idx = 1
         }
         while idx < totalPages {
-            let next = (idx + 1 < totalPages) ? idx + 1 : nil
-            result.append(PageSpread(id: idx, primaryIndex: idx, secondaryIndex: next))
-            idx += 2
+            if widePages.contains(idx) {
+                result.append(PageSpread(id: idx, primaryIndex: idx, secondaryIndex: nil))
+                idx += 1
+                continue
+            }
+            let next = idx + 1
+            if next < totalPages && !widePages.contains(next) {
+                result.append(PageSpread(id: idx, primaryIndex: idx, secondaryIndex: next))
+                idx += 2
+            } else {
+                result.append(PageSpread(id: idx, primaryIndex: idx, secondaryIndex: nil))
+                idx += 1
+            }
         }
         return result
     }
@@ -644,16 +675,15 @@ private struct SpreadPageLoaderView: View {
     let spread: PageSpread
     let direction: ReadingDirection
     let pageFit: PageFitMode
-    let smartWidePage: Bool
     let background: ReaderBackground
+    let onDetectWidePage: (Int) -> Void
     let onTapZone: (TapZone) -> Void
 
     @State private var primaryImage: UIImage?
     @State private var secondaryImage: UIImage?
 
-    private func isWideSplash(_ image: UIImage?) -> Bool {
-        guard smartWidePage, let image, image.size.height > 0 else { return false }
-        return (image.size.width / image.size.height) > 1.15
+    private func isWide(_ image: UIImage) -> Bool {
+        image.size.height > 0 && (image.size.width / image.size.height) > 1.15
     }
 
     var body: some View {
@@ -662,23 +692,21 @@ private struct SpreadPageLoaderView: View {
                 ProgressView()
                     .tint(background.isLight ? .gray : .white)
             } else {
-                let renderPrimarySolo = isWideSplash(primaryImage) || isWideSplash(secondaryImage)
-                let effectiveSecondary: UIImage? = renderPrimarySolo ? nil : secondaryImage
-
                 let leftImg: UIImage? = {
-                    if let effectiveSecondary {
-                        return direction == .rightToLeft ? effectiveSecondary : primaryImage
+                    if let secondaryImage {
+                        return direction == .rightToLeft ? secondaryImage : primaryImage
                     }
                     return primaryImage
                 }()
                 let rightImg: UIImage? = {
-                    if let effectiveSecondary {
-                        return direction == .rightToLeft ? primaryImage : effectiveSecondary
+                    if let secondaryImage {
+                        return direction == .rightToLeft ? primaryImage : secondaryImage
                     }
                     return nil
                 }()
 
                 ZoomableSpreadView(
+                    spreadKey: "\(spread.primaryIndex)-\(spread.secondaryIndex ?? -1)",
                     leftImage: leftImg,
                     rightImage: rightImg,
                     pageFit: pageFit,
@@ -688,9 +716,17 @@ private struct SpreadPageLoaderView: View {
             }
         }
         .task(id: spread) {
-            primaryImage = await provider.pageImage(at: spread.primaryIndex)
+            let first = await provider.pageImage(at: spread.primaryIndex)
+            primaryImage = first
+            if let first, isWide(first) {
+                onDetectWidePage(spread.primaryIndex)
+            }
             if let sec = spread.secondaryIndex {
-                secondaryImage = await provider.pageImage(at: sec)
+                let second = await provider.pageImage(at: sec)
+                secondaryImage = second
+                if let second, isWide(second) {
+                    onDetectWidePage(sec)
+                }
             } else {
                 secondaryImage = nil
             }

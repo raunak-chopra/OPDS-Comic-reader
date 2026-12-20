@@ -418,7 +418,7 @@ struct OPDSBookDetailSheet: View {
                         title: ""
                     )
                     .scaledToFill()
-                    .frame(height: 290)
+                    .frame(maxWidth: .infinity, minHeight: 290, maxHeight: 290)
                     .blur(radius: 44)
                     .opacity(0.32)
                     .mask(
@@ -429,6 +429,7 @@ struct OPDSBookDetailSheet: View {
                         )
                     )
                     .clipped()
+                    .allowsHitTesting(false)
 
                     HStack(alignment: .top, spacing: 22) {
                         ComicCoverImage(

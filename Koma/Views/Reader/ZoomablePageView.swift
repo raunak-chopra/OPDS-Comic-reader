@@ -8,8 +8,9 @@ enum TapZone {
 }
 
 /// Hardware-accelerated UIScrollView container for smooth pinch-to-zoom, double-tap zoom,
-/// single-page or side-by-side double-page spreads, Page Fit mode, and non-conflicting tap zones.
+/// single-page or side-by-side double-page spreads, non-clipping Fit Width zoom, and non-conflicting tap zones.
 struct ZoomableSpreadView: UIViewRepresentable {
+    let spreadKey: String
     let leftImage: UIImage?
     let rightImage: UIImage?
     let pageFit: PageFitMode
@@ -89,22 +90,42 @@ struct ZoomableSpreadView: UIViewRepresentable {
         scrollView.backgroundColor = backgroundColor
         context.coordinator.onTapZone = onTapZone
 
-        let contentMode: UIView.ContentMode = (pageFit == .fitWidth) ? .scaleAspectFill : .scaleAspectFit
-
         let leftView = context.coordinator.leftImageView
         let rightView = context.coordinator.rightImageView
 
-        leftView?.contentMode = contentMode
         leftView?.image = leftImage
         leftView?.isHidden = (leftImage == nil)
 
-        rightView?.contentMode = contentMode
         rightView?.image = rightImage
         rightView?.isHidden = (rightImage == nil)
+
+        let needsZoomReset = context.coordinator.lastSpreadKey != spreadKey || context.coordinator.lastPageFit != pageFit
+        if needsZoomReset {
+            context.coordinator.lastSpreadKey = spreadKey
+            context.coordinator.lastPageFit = pageFit
+
+            if pageFit == .fitWidth, rightImage == nil, let img = leftImage,
+               img.size.width > 0, img.size.height > 0,
+               scrollView.bounds.width > 0, scrollView.bounds.height > 0 {
+                let viewAspect = scrollView.bounds.width / scrollView.bounds.height
+                let imgAspect = img.size.width / img.size.height
+                if imgAspect < viewAspect {
+                    let targetScale = min(scrollView.maximumZoomScale, viewAspect / imgAspect)
+                    scrollView.setZoomScale(targetScale, animated: false)
+                    scrollView.contentOffset = .zero
+                    return
+                }
+            }
+            if scrollView.zoomScale != 1.0 {
+                scrollView.setZoomScale(1.0, animated: false)
+            }
+        }
     }
 
     final class Coordinator: NSObject, UIScrollViewDelegate {
         var onTapZone: (TapZone) -> Void
+        var lastSpreadKey: String = ""
+        var lastPageFit: PageFitMode = .fitScreen
         weak var containerView: UIView?
         weak var leftImageView: UIImageView?
         weak var rightImageView: UIImageView?
