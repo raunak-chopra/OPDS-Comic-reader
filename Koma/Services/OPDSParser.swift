@@ -11,6 +11,21 @@ struct OPDSLink: Hashable, Sendable {
     func resolvedURL(relativeTo baseURL: URL) -> URL? {
         URL(string: href, relativeTo: baseURL)?.absoluteURL
     }
+
+    /// Resolves relative OPDS URI templates (containing `{pageNumber}`, `{maxWidth}`, `{searchTerms}`)
+    /// without letting Foundation's `URL(string:)` fail or percent-encode the `{...}` braces.
+    func resolvedTemplateString(relativeTo baseURL: URL) -> String? {
+        guard !href.isEmpty else { return nil }
+        let safeHref = href
+            .replacingOccurrences(of: "{", with: "__KOMA_LBRACE__")
+            .replacingOccurrences(of: "}", with: "__KOMA_RBRACE__")
+        guard let resolved = URL(string: safeHref, relativeTo: baseURL)?.absoluteString else {
+            return nil
+        }
+        return resolved
+            .replacingOccurrences(of: "__KOMA_LBRACE__", with: "{")
+            .replacingOccurrences(of: "__KOMA_RBRACE__", with: "}")
+    }
 }
 
 struct OPDSEntry: Identifiable, Hashable, Sendable {
@@ -22,16 +37,9 @@ struct OPDSEntry: Identifiable, Hashable, Sendable {
     let links: [OPDSLink]
 
     var navigationLink: OPDSLink? {
-        links.first { link in
-            link.type.contains("application/atom+xml") &&
-            (link.rel == "subsection" ||
-             link.rel == "http://opds-spec.org/sort/new" ||
-             link.rel == "http://opds-spec.org/sort/popular" ||
-             link.rel == "http://opds-spec.org/featured" ||
-             link.rel == "http://opds-spec.org/recommended" ||
-             link.rel == "http://opds-spec.org/shelf" ||
-             link.rel.isEmpty ||
-             link.rel == "alternate")
+        let excludedRels: Set<String> = ["self", "start", "up", "next", "previous", "prev", "search"]
+        return links.first { link in
+            link.type.contains("application/atom+xml") && !excludedRels.contains(link.rel)
         }
     }
 
@@ -166,13 +174,14 @@ final class OPDSXMLParser: NSObject, XMLParserDelegate {
 
         if localName == "entry" {
             inEntry = true
+            inAuthor = false
             entryID = ""
             entryTitle = ""
             entrySummary = ""
             entryAuthor = ""
             entryUpdated = nil
             entryLinks = []
-        } else if localName == "author" {
+        } else if localName == "author" && inEntry {
             inAuthor = true
         } else if localName == "link" {
             let href = attributeDict["href"] ?? ""
@@ -189,7 +198,13 @@ final class OPDSXMLParser: NSObject, XMLParserDelegate {
                 pseCount: pseCount,
                 pseLastRead: pseLastRead
             )
-            if inEntry {
+            if localName == "author" {
+            inAuthor = false
+            currentText = ""
+            return
+        }
+
+        if inEntry {
                 entryLinks.append(link)
             } else {
                 feedLinks.append(link)
@@ -209,6 +224,12 @@ final class OPDSXMLParser: NSObject, XMLParserDelegate {
     ) {
         let localName = elementName.components(separatedBy: ":").last ?? elementName
         let trimmed = currentText.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if localName == "author" {
+            inAuthor = false
+            currentText = ""
+            return
+        }
 
         if inEntry {
             if inAuthor {

@@ -15,6 +15,7 @@ struct OPDSBrowserView: View {
     @State private var nextPageURL: URL?
     @State private var searchTemplate: String?
     @State private var searchQuery = ""
+    @State private var isShowingSearchResults = false
     @State private var isLoading = false
     @State private var isLoadingMore = false
     @State private var errorMessage: String?
@@ -127,7 +128,8 @@ struct OPDSBrowserView: View {
             Task { await performSearch() }
         }
         .onChange(of: searchQuery) { _, newValue in
-            if newValue.isEmpty {
+            if newValue.isEmpty && isShowingSearchResults {
+                isShowingSearchResults = false
                 Task { await loadFeed(url: feedURL, reset: true) }
             }
         }
@@ -145,11 +147,17 @@ struct OPDSBrowserView: View {
                 existingBook: localBooks.first { $0.remoteID == entry.id },
                 onStreamNow: { book in
                     selectedBookEntry = nil
-                    onOpenBook(book)
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(350))
+                        onOpenBook(book)
+                    }
                 },
                 onOpenDownloaded: { book in
                     selectedBookEntry = nil
-                    onOpenBook(book)
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(350))
+                        onOpenBook(book)
+                    }
                 }
             )
             .presentationDetents([.medium, .large])
@@ -351,11 +359,10 @@ struct OPDSBrowserView: View {
             nextPageURL = feed.nextPageURL
 
             if searchTemplate == nil,
-               let searchLink = feed.searchLink,
-               let searchURL = searchLink.resolvedURL(relativeTo: feed.baseURL) {
+               let searchLink = feed.searchLink {
                 if searchLink.href.contains("{searchTerms}") {
-                    searchTemplate = searchURL.absoluteString
-                } else {
+                    searchTemplate = searchLink.resolvedTemplateString(relativeTo: feed.baseURL)
+                } else if let searchURL = searchLink.resolvedURL(relativeTo: feed.baseURL) {
                     searchTemplate = try? await OPDSClient.shared.fetchSearchTemplate(
                         searchDescriptionURL: searchURL,
                         credentials: credentials
@@ -377,6 +384,7 @@ struct OPDSBrowserView: View {
               let url = URL(string: template.replacingOccurrences(of: "{searchTerms}", with: encoded)) else {
             return
         }
+        isShowingSearchResults = true
         await loadFeed(url: url, reset: true)
     }
 
@@ -556,7 +564,7 @@ struct OPDSBookDetailSheet: View {
 
     private func upsertStreamableBook() -> ComicBook {
         if let existingBook {
-            if let streamURL = entry.pageStreamLink?.resolvedURL(relativeTo: feedBaseURL)?.absoluteString {
+            if let streamURL = entry.pageStreamLink?.resolvedTemplateString(relativeTo: feedBaseURL) {
                 existingBook.streamTemplateURLString = streamURL
             }
             if let count = entry.pageCount, count > 0 {
@@ -575,7 +583,7 @@ struct OPDSBookDetailSheet: View {
             summary: entry.summary,
             format: entry.detectedFormat,
             remoteCoverURLString: entry.fullImageLink?.resolvedURL(relativeTo: feedBaseURL)?.absoluteString,
-            streamTemplateURLString: entry.pageStreamLink?.resolvedURL(relativeTo: feedBaseURL)?.absoluteString,
+            streamTemplateURLString: entry.pageStreamLink?.resolvedTemplateString(relativeTo: feedBaseURL),
             downloadURLString: entry.acquisitionLink?.resolvedURL(relativeTo: feedBaseURL)?.absoluteString,
             totalPages: entry.pageCount ?? 0,
             currentPage: max(0, (entry.lastReadPage ?? 1) - 1)

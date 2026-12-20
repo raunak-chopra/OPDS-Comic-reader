@@ -12,12 +12,12 @@ enum PanelDetector {
         await Task.detached(priority: .userInitiated) {
             guard let cgImage = image.cgImage else { return [] }
 
-            let xyPanels = detectViaRecursiveXYCut(cgImage: cgImage)
+            let (xyPanels, isDarkGutter) = detectViaRecursiveXYCut(cgImage: cgImage)
             let rawPanels: [CGRect]
             if xyPanels.count >= 2 {
                 rawPanels = xyPanels
             } else {
-                let visionPanels = detectViaVisionContours(cgImage: cgImage)
+                let visionPanels = detectViaVisionContours(cgImage: cgImage, isDarkGutter: isDarkGutter)
                 rawPanels = visionPanels.count >= 2 ? visionPanels : []
             }
 
@@ -29,10 +29,10 @@ enum PanelDetector {
 
     // MARK: - Method 1: Fast Recursive Gutter XY-Cut
 
-    private static func detectViaRecursiveXYCut(cgImage: CGImage) -> [CGRect] {
+    private static func detectViaRecursiveXYCut(cgImage: CGImage) -> ([CGRect], Bool) {
         let srcW = cgImage.width
         let srcH = cgImage.height
-        guard srcW > 0 && srcH > 0 else { return [] }
+        guard srcW > 0 && srcH > 0 else { return ([], false) }
 
         let targetW = 360
         let targetH = max(1, Int(round(Double(srcH) * Double(targetW) / Double(srcW))))
@@ -48,7 +48,7 @@ enum PanelDetector {
             space: colorSpace,
             bitmapInfo: CGImageAlphaInfo.none.rawValue
         ) else {
-            return []
+            return ([], false)
         }
 
         ctx.interpolationQuality = .low
@@ -233,7 +233,7 @@ enum PanelDetector {
         splitRecursive(IntRect(x: 0, y: 0, w: targetW, h: targetH), depth: 0)
 
         let totalArea = Double(targetW * targetH)
-        return results.compactMap { r in
+        let rects: [CGRect] = results.compactMap { r in
             let areaRatio = Double(r.w * r.h) / totalArea
             guard areaRatio >= 0.025 else { return nil }
             return CGRect(
@@ -243,14 +243,15 @@ enum PanelDetector {
                 height: CGFloat(r.h) / CGFloat(targetH)
             )
         }
+        return (rects, isDarkGutter)
     }
 
     // MARK: - Method 2: Apple Vision Contour Fallback (for slanted/irregular borders)
 
-    private static func detectViaVisionContours(cgImage: CGImage) -> [CGRect] {
+    private static func detectViaVisionContours(cgImage: CGImage, isDarkGutter: Bool) -> [CGRect] {
         let request = VNDetectContoursRequest()
         request.contrastAdjustment = 1.6
-        request.detectsDarkOnLight = true
+        request.detectsDarkOnLight = !isDarkGutter
         request.maximumImageDimension = 512
 
         let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])

@@ -233,14 +233,19 @@ final class OPDSStreamPageProvider: ComicPageProvider, @unchecked Sendable {
     private func pageURL(for index: Int, width: Int?) -> URL? {
         let isZeroBased = templateURLString.lowercased().contains("zero_based=true")
         let pageNum = isZeroBased ? index : (index + 1)
-        var resolved = templateURLString.replacingOccurrences(of: "{pageNumber}", with: "\(pageNum)")
+        var resolved = templateURLString
+            .replacingOccurrences(of: "{pageNumber}", with: "\(pageNum)")
+            .replacingOccurrences(of: "%7BpageNumber%7D", with: "\(pageNum)", options: .caseInsensitive)
         if let width {
-            resolved = resolved.replacingOccurrences(of: "{maxWidth}", with: "\(width)")
+            resolved = resolved
+                .replacingOccurrences(of: "{maxWidth}", with: "\(width)")
+                .replacingOccurrences(of: "%7BmaxWidth%7D", with: "\(width)", options: .caseInsensitive)
         } else {
             resolved = resolved
                 .replacingOccurrences(of: "&maxWidth={maxWidth}", with: "")
                 .replacingOccurrences(of: "?maxWidth={maxWidth}", with: "")
                 .replacingOccurrences(of: "{maxWidth}", with: "\(maxWidth)")
+                .replacingOccurrences(of: "%7BmaxWidth%7D", with: "\(maxWidth)", options: .caseInsensitive)
         }
         return URL(string: resolved)
     }

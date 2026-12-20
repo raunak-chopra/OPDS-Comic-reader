@@ -104,8 +104,13 @@ actor OPDSClient {
             return nil
         }
         let rawTemplate = String(xml[range]).replacingOccurrences(of: "&amp;", with: "&")
-        if let resolved = URL(string: rawTemplate, relativeTo: searchDescriptionURL)?.absoluteString {
+        let safeTemplate = rawTemplate
+            .replacingOccurrences(of: "{", with: "__KOMA_LBRACE__")
+            .replacingOccurrences(of: "}", with: "__KOMA_RBRACE__")
+        if let resolved = URL(string: safeTemplate, relativeTo: searchDescriptionURL)?.absoluteString {
             return resolved
+                .replacingOccurrences(of: "__KOMA_LBRACE__", with: "{")
+                .replacingOccurrences(of: "__KOMA_RBRACE__", with: "}")
         }
         return rawTemplate
     }

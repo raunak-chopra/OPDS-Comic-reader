@@ -235,7 +235,7 @@ final class DownloadManager {
         let format = entry.detectedFormat
         let ext = format == .cbr ? "cbr" : "cbz"
         let coverURL = entry.fullImageLink?.resolvedURL(relativeTo: job.feedBaseURL)
-        let streamURL = entry.pageStreamLink?.resolvedURL(relativeTo: job.feedBaseURL)?.absoluteString
+        let streamURL = entry.pageStreamLink?.resolvedTemplateString(relativeTo: job.feedBaseURL)
         let serverID = job.server.id
 
         activeDownloads[entry.id]?.state = .downloading(progress: 0.0)
