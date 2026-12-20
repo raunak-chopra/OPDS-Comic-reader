@@ -27,13 +27,15 @@ struct ServerCredentials: Sendable {
         case .none:
             break
         case .basic:
-            let raw = "\(username):\(secret)"
+            let cleanUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
+            let raw = "\(cleanUser):\(secret)"
             if let data = raw.data(using: .utf8) {
                 request.setValue("Basic \(data.base64EncodedString())", forHTTPHeaderField: "Authorization")
             }
         case .apiKey:
-            if !secret.isEmpty {
-                request.setValue(secret, forHTTPHeaderField: "X-API-Key")
+            let cleanKey = secret.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleanKey.isEmpty {
+                request.setValue(cleanKey, forHTTPHeaderField: "X-API-Key")
             }
         }
     }
@@ -44,14 +46,38 @@ enum OPDSError: LocalizedError {
     case httpError(Int)
     case emptyResponse
     case unauthorized
+    case unexpectedContent(String)
 
     var errorDescription: String? {
         switch self {
         case .invalidURL: return "Invalid OPDS server URL."
         case .httpError(let code): return "Server returned HTTP \(code)."
         case .emptyResponse: return "Server returned an empty response."
-        case .unauthorized: return "Authentication failed. Check your username, password, or Komga API key."
+        case .unauthorized: return "Authentication failed (401/403). Check your username, password, or Komga API key."
+        case .unexpectedContent(let detail): return "Server responded, but didn't return a valid OPDS XML feed. \(detail)"
         }
+    }
+
+    static func describe(_ error: Error, url: URL) -> String {
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .notConnectedToInternet, .networkConnectionLost:
+                return "No network connection. Check Wi-Fi or SideStore VPN."
+            case .cannotConnectToHost:
+                return "Cannot connect to \(url.host ?? "host"):\(url.port ?? 80). Verify Komga is running, port is open, and firewall allows LAN access."
+            case .cannotFindHost, .dnsLookupFailed:
+                return "Host \"\(url.host ?? "")\" could not be found. Check the IP/domain spelling."
+            case .timedOut:
+                return "Connection timed out reaching \(url.host ?? "server"). Check Local Network permission (iPad Settings → Privacy → Local Network → Koma) or VPN routing."
+            case .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate, .serverCertificateNotYetValid:
+                return "TLS/SSL certificate error for \(url.host ?? "server"). Self-signed certificates are rejected by default—try HTTP on LAN or a valid HTTPS certificate."
+            case .appTransportSecurityRequiresSecureConnection:
+                return "Blocked by iOS App Transport Security (HTTP)."
+            default:
+                return "\(urlError.localizedDescription) (URLError \(urlError.code.rawValue))"
+            }
+        }
+        return error.localizedDescription
     }
 }
 
@@ -82,6 +108,11 @@ actor OPDSClient {
         }
         guard (200...299).contains(http.statusCode) else {
             throw OPDSError.httpError(http.statusCode)
+        }
+
+        let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+        if contentType.contains("text/html") {
+            throw OPDSError.unexpectedContent("Got an HTML page (check the OPDS path, e.g. /opds/v1.2/catalog, and auth).")
         }
 
         let parser = OPDSXMLParser(baseURL: http.url ?? url)

@@ -21,6 +21,8 @@ struct OPDSBrowserView: View {
     @State private var errorMessage: String?
     @State private var selectedBookEntry: OPDSEntry?
     @State private var pendingBookToOpen: ComicBook?
+    @State private var showingEditServer = false
+    @State private var didSaveServerEdit = false
 
     private let downloadManager = DownloadManager.shared
     private let settings = ReaderSettings.shared
@@ -66,10 +68,17 @@ struct OPDSBrowserView: View {
                 } description: {
                     Text(errorMessage)
                 } actions: {
-                    Button("Retry") {
-                        Task { await loadFeed(url: feedURL, reset: true) }
+                    HStack(spacing: 12) {
+                        Button("Retry") {
+                            Task { await loadFeed(url: server.catalogURL ?? feedURL, reset: true) }
+                        }
+                        .buttonStyle(.borderedProminent)
+
+                        Button("Edit Server") {
+                            showingEditServer = true
+                        }
+                        .buttonStyle(.bordered)
                     }
-                    .buttonStyle(.borderedProminent)
                 }
             } else if entries.isEmpty {
                 ContentUnavailableView("Empty Catalog", systemImage: "tray", description: Text("No entries in this section."))
@@ -111,8 +120,8 @@ struct OPDSBrowserView: View {
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle(title)
         .toolbar {
-            if downloadableBooksCount > 0 {
-                ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if downloadableBooksCount > 0 {
                     Button {
                         let existingIDs = Set(localBooks.filter { $0.isDownloaded }.map { $0.remoteID })
                         downloadManager.downloadBatch(
@@ -127,6 +136,23 @@ struct OPDSBrowserView: View {
                         Label("Download All (\(downloadableBooksCount))", systemImage: "arrow.down.circle.fill")
                     }
                 }
+
+                Button {
+                    showingEditServer = true
+                } label: {
+                    Label("Edit Server", systemImage: "slider.horizontal.3")
+                }
+            }
+        }
+        .sheet(isPresented: $showingEditServer, onDismiss: {
+            if didSaveServerEdit {
+                didSaveServerEdit = false
+                let target = (entries.isEmpty || errorMessage != nil) ? (server.catalogURL ?? feedURL) : feedURL
+                Task { await loadFeed(url: target, reset: true) }
+            }
+        }) {
+            AddEditServerSheet(existingServer: server) {
+                didSaveServerEdit = true
             }
         }
         .searchable(text: $searchQuery, prompt: "Search this catalog")
@@ -379,7 +405,7 @@ struct OPDSBrowserView: View {
             }
         } catch {
             if reset {
-                errorMessage = error.localizedDescription
+                errorMessage = OPDSError.describe(error, url: url)
             }
         }
     }

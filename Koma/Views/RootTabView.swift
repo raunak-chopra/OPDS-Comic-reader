@@ -12,6 +12,7 @@ enum SidebarDestination: Hashable {
 
 struct RootTabView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.modelContext) private var modelContext
     @Query(sort: \OPDSServer.createdAt, order: .reverse) private var servers: [OPDSServer]
     @Query private var allBooks: [ComicBook]
 
@@ -19,6 +20,7 @@ struct RootTabView: View {
     @State private var compactTab = 0
     @State private var activeBook: ComicBook?
     @State private var showingAddServer = false
+    @State private var serverToEdit: OPDSServer?
 
     private let downloadManager = DownloadManager.shared
 
@@ -33,6 +35,9 @@ struct RootTabView: View {
         .preferredColorScheme(.dark)
         .sheet(isPresented: $showingAddServer) {
             AddEditServerSheet(existingServer: nil)
+        }
+        .sheet(item: $serverToEdit) { server in
+            AddEditServerSheet(existingServer: server)
         }
         .fullScreenCover(item: $activeBook) { book in
             ComicReaderView(
@@ -68,6 +73,20 @@ struct RootTabView: View {
                     ForEach(servers) { server in
                         Label(server.name, systemImage: "server.rack")
                             .tag(SidebarDestination.server(server.id))
+                            .contextMenu {
+                                Button {
+                                    serverToEdit = server
+                                } label: {
+                                    Label("Edit Server", systemImage: "pencil")
+                                }
+                                Button(role: .destructive) {
+                                    KeychainService.deleteSecret(forServerID: server.id)
+                                    modelContext.delete(server)
+                                    try? modelContext.save()
+                                } label: {
+                                    Label("Delete Server", systemImage: "trash")
+                                }
+                            }
                     }
 
                     Button {

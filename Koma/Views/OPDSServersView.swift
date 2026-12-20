@@ -27,30 +27,51 @@ struct OPDSServersView: View {
                 List {
                     Section {
                         ForEach(servers) { server in
-                            if let catalogURL = server.catalogURL {
-                                NavigationLink {
-                                    OPDSBrowserView(
-                                        server: server,
-                                        feedURL: catalogURL,
-                                        title: server.name,
-                                        onOpenBook: onOpenBook
-                                    )
-                                } label: {
-                                    serverRow(server)
-                                }
-                                .swipeActions(edge: .trailing) {
-                                    Button(role: .destructive) {
-                                        deleteServer(server)
+                            Group {
+                                if let catalogURL = server.catalogURL {
+                                    NavigationLink {
+                                        OPDSBrowserView(
+                                            server: server,
+                                            feedURL: catalogURL,
+                                            title: server.name,
+                                            onOpenBook: onOpenBook
+                                        )
                                     } label: {
-                                        Label("Delete", systemImage: "trash")
+                                        serverRow(server)
                                     }
+                                } else {
                                     Button {
                                         serverToEdit = server
                                     } label: {
-                                        Label("Edit", systemImage: "pencil")
+                                        serverRow(server)
                                     }
-                                    .tint(.blue)
+                                    .buttonStyle(.plain)
                                 }
+                            }
+                            .contextMenu {
+                                Button {
+                                    serverToEdit = server
+                                } label: {
+                                    Label("Edit Server", systemImage: "pencil")
+                                }
+                                Button(role: .destructive) {
+                                    deleteServer(server)
+                                } label: {
+                                    Label("Delete Server", systemImage: "trash")
+                                }
+                            }
+                            .swipeActions(edge: .trailing) {
+                                Button(role: .destructive) {
+                                    deleteServer(server)
+                                } label: {
+                                    Label("Delete", systemImage: "trash")
+                                }
+                                Button {
+                                    serverToEdit = server
+                                } label: {
+                                    Label("Edit", systemImage: "pencil")
+                                }
+                                .tint(.blue)
                             }
                         }
                     } header: {
@@ -90,10 +111,17 @@ struct OPDSServersView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(server.name)
                     .font(.headline)
-                Text(server.catalogURL?.absoluteString ?? server.baseURLString)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                if let url = server.catalogURL {
+                    Text(url.absoluteString)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                } else {
+                    Text("Invalid URL — tap to edit")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .lineLimit(1)
+                }
             }
             Spacer()
             Text(server.authMethod == .none ? "Open" : server.authMethod == .apiKey ? "API Key" : "Auth")
@@ -102,6 +130,16 @@ struct OPDSServersView: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
                 .background(Color.secondary.opacity(0.14), in: Capsule())
+
+            Button {
+                serverToEdit = server
+            } label: {
+                Image(systemName: "pencil.circle.fill")
+                    .font(.title3)
+                    .foregroundStyle(Color.accentColor)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Edit \(server.name)")
         }
         .padding(.vertical, 4)
     }
@@ -118,6 +156,7 @@ struct AddEditServerSheet: View {
     @Environment(\.modelContext) private var modelContext
 
     let existingServer: OPDSServer?
+    var onSaved: (() -> Void)? = nil
 
     @State private var name: String = "Komga"
     @State private var baseURLString: String = "http://"
@@ -133,7 +172,7 @@ struct AddEditServerSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Server Details") {
+                Section {
                     TextField("Server Name (e.g. Home Komga)", text: $name)
                     TextField("Server URL (e.g. http://192.168.1.10:25600)", text: $baseURLString)
                         .keyboardType(.URL)
@@ -142,6 +181,18 @@ struct AddEditServerSheet: View {
                     TextField("OPDS Path", text: $catalogPath)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                } header: {
+                    Text("Server Details")
+                } footer: {
+                    if let preview = resolvedPreviewURL {
+                        Text("Full OPDS URL: \(preview.absoluteString)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("Include http:// or https:// and a valid host (e.g. http://192.168.1.10:25600).")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                    }
                 }
 
                 Section {
@@ -230,8 +281,8 @@ struct AddEditServerSheet: View {
         let creds = ServerCredentials(
             serverID: existingServer?.id ?? UUID(),
             authMethod: authMethod,
-            username: username,
-            secret: secret
+            username: username.trimmingCharacters(in: .whitespacesAndNewlines),
+            secret: secret.trimmingCharacters(in: .whitespacesAndNewlines)
         )
         do {
             let feed = try await OPDSClient.shared.fetchFeed(url: url, credentials: creds)
@@ -239,7 +290,7 @@ struct AddEditServerSheet: View {
             testStatusMessage = "Connected to \"\(feed.title)\" (\(feed.entries.count) items)."
         } catch {
             testSucceeded = false
-            testStatusMessage = error.localizedDescription
+            testStatusMessage = OPDSError.describe(error, url: url)
         }
     }
 
@@ -247,26 +298,29 @@ struct AddEditServerSheet: View {
         let cleanedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanedURL = baseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanedPath = catalogPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanedUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanedSecret = secret.trimmingCharacters(in: .whitespacesAndNewlines)
 
         if let existing = existingServer {
             existing.name = cleanedName
             existing.baseURLString = cleanedURL
             existing.catalogPath = cleanedPath
             existing.authMethod = authMethod
-            existing.username = username
-            KeychainService.saveSecret(secret, forServerID: existing.id)
+            existing.username = cleanedUser
+            KeychainService.saveSecret(cleanedSecret, forServerID: existing.id)
         } else {
             let server = OPDSServer(
                 name: cleanedName,
                 baseURLString: cleanedURL,
                 catalogPath: cleanedPath,
                 authMethod: authMethod,
-                username: username
+                username: cleanedUser
             )
             modelContext.insert(server)
-            KeychainService.saveSecret(secret, forServerID: server.id)
+            KeychainService.saveSecret(cleanedSecret, forServerID: server.id)
         }
         try? modelContext.save()
+        onSaved?()
         dismiss()
     }
 }
