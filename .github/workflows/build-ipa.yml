@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-ipa:
     runs-on: macos-15
@@ -65,3 +68,13 @@ jobs:
           name: Koma-iPad-IPA
           path: build/Koma.ipa
           retention-days: 30
+
+      - name: Publish direct Koma.ipa to GitHub Release (latest)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest build/Koma.ipa --clobber
+          else
+            gh release create latest build/Koma.ipa --title "Koma Latest Build" --notes "Direct SideStore .ipa download for iPad." --latest
+          fi
