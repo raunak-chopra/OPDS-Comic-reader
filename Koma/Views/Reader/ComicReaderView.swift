@@ -14,6 +14,8 @@ struct ComicReaderView: View {
 
     let book: ComicBook
     let credentials: ServerCredentials?
+    let nextIssue: ComicBook?
+    let onOpenNextIssue: ((ComicBook) -> Void)?
 
     @State private var settings = ReaderSettings.shared
     @State private var provider: ComicPageProvider?
@@ -28,6 +30,18 @@ struct ComicReaderView: View {
         provider?.pageCount ?? max(book.totalPages, 1)
     }
 
+    /// Respects per-book reading direction override (e.g., RTL for a manga volume) with fallback to app default.
+    private var effectiveDirection: ReadingDirection {
+        if let raw = book.readingDirectionOverrideRaw, let override = ReadingDirection(rawValue: raw) {
+            return override
+        }
+        return settings.direction
+    }
+
+    private var isOnLastPage: Bool {
+        totalPages > 0 && currentPageIndex >= totalPages - 1
+    }
+
     var body: some View {
         GeometryReader { geo in
             let isLandscape = geo.size.width > geo.size.height
@@ -40,11 +54,14 @@ struct ComicReaderView: View {
                 if let loadError {
                     errorStateView(loadError)
                 } else if let provider {
-                    if settings.layout == .verticalScroll {
-                        verticalReader(provider: provider)
-                    } else {
-                        pagedReader(provider: provider, doubleSpread: useDoubleSpread)
+                    Group {
+                        if settings.layout == .verticalScroll {
+                            verticalReader(provider: provider)
+                        } else {
+                            pagedReader(provider: provider, doubleSpread: useDoubleSpread)
+                        }
                     }
+                    .modifier(ReaderColorFilterModifier(filter: settings.colorFilter))
                 } else {
                     VStack(spacing: 14) {
                         ProgressView()
@@ -71,6 +88,40 @@ struct ComicReaderView: View {
                     .allowsHitTesting(false)
                 }
 
+                // Seamless "Up Next" banner when reaching the last page of an issue
+                if isOnLastPage, let nextIssue, let onOpenNextIssue {
+                    VStack {
+                        Spacer()
+                        Button {
+                            saveProgress(immediateSync: true)
+                            onOpenNextIssue(nextIssue)
+                        } label: {
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("UP NEXT")
+                                        .font(.caption2.weight(.bold))
+                                        .foregroundStyle(Color.accentColor)
+                                    Text(nextIssue.title)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                }
+                                Image(systemName: "arrow.right.circle.fill")
+                                    .font(.title2)
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 12)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .overlay(Capsule().strokeBorder(Color.accentColor.opacity(0.45), lineWidth: 1))
+                            .shadow(color: .black.opacity(0.4), radius: 12, y: 4)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.bottom, showHUD ? 120 : 32)
+                    }
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+
                 if showHUD {
                     hudOverlay
                         .transition(.opacity.animation(.easeInOut(duration: 0.2)))
@@ -79,11 +130,11 @@ struct ComicReaderView: View {
         }
         .statusBarHidden(!showHUD)
         .persistentSystemOverlays(showHUD ? .automatic : .hidden)
-        .task {
+        .task(id: book.id) {
             await openBook()
         }
         .onDisappear {
-            saveProgress()
+            saveProgress(immediateSync: true)
         }
         .sheet(isPresented: $showThumbnailsSheet) {
             if let provider {
@@ -98,14 +149,13 @@ struct ComicReaderView: View {
                 )
             }
         }
-        // Hardware keyboard navigation for iPad Magic Keyboard
         .focusable()
         .onKeyPress(.rightArrow) {
-            stepForward(by: 1)
+            if effectiveDirection == .rightToLeft { stepBackward(by: 1) } else { stepForward(by: 1) }
             return .handled
         }
         .onKeyPress(.leftArrow) {
-            stepBackward(by: 1)
+            if effectiveDirection == .rightToLeft { stepForward(by: 1) } else { stepBackward(by: 1) }
             return .handled
         }
         .onKeyPress(.space) {
@@ -113,7 +163,7 @@ struct ComicReaderView: View {
             return .handled
         }
         .onKeyPress(.escape) {
-            saveProgress()
+            saveProgress(immediateSync: true)
             dismiss()
             return .handled
         }
@@ -141,7 +191,9 @@ struct ComicReaderView: View {
                 SpreadPageLoaderView(
                     provider: provider,
                     spread: spread,
-                    direction: settings.direction,
+                    direction: effectiveDirection,
+                    pageFit: settings.pageFit,
+                    smartWidePage: settings.smartWidePageDetection,
                     background: settings.background,
                     onTapZone: { zone in
                         handleTapZone(zone, doubleSpread: doubleSpread)
@@ -151,7 +203,7 @@ struct ComicReaderView: View {
             }
         }
         .tabViewStyle(.page(indexDisplayMode: .never))
-        .environment(\.layoutDirection, settings.direction == .rightToLeft ? .rightToLeft : .leftToRight)
+        .environment(\.layoutDirection, effectiveDirection == .rightToLeft ? .rightToLeft : .leftToRight)
         .ignoresSafeArea()
     }
 
@@ -167,6 +219,7 @@ struct ComicReaderView: View {
                             .onAppear {
                                 currentPageIndex = index
                                 provider.prefetch(around: index)
+                                saveProgress()
                             }
                     }
                 }
@@ -187,10 +240,9 @@ struct ComicReaderView: View {
 
     private var hudOverlay: some View {
         VStack {
-            // Top bar
             HStack(spacing: 14) {
                 Button {
-                    saveProgress()
+                    saveProgress(immediateSync: true)
                     dismiss()
                 } label: {
                     Image(systemName: "xmark")
@@ -243,13 +295,12 @@ struct ComicReaderView: View {
 
             Spacer()
 
-            // Bottom Scrubber bar
             VStack(spacing: 10) {
                 HStack(spacing: 14) {
                     Button {
                         stepBackward(by: 1)
                     } label: {
-                        Image(systemName: settings.direction == .rightToLeft ? "chevron.right" : "chevron.left")
+                        Image(systemName: effectiveDirection == .rightToLeft ? "chevron.right" : "chevron.left")
                             .font(.headline)
                             .frame(width: 34, height: 34)
                     }
@@ -270,12 +321,12 @@ struct ComicReaderView: View {
                         step: 1
                     )
                     .tint(Color.accentColor)
-                    .environment(\.layoutDirection, settings.direction == .rightToLeft ? .rightToLeft : .leftToRight)
+                    .environment(\.layoutDirection, effectiveDirection == .rightToLeft ? .rightToLeft : .leftToRight)
 
                     Button {
                         stepForward(by: 1)
                     } label: {
-                        Image(systemName: settings.direction == .rightToLeft ? "chevron.left" : "chevron.right")
+                        Image(systemName: effectiveDirection == .rightToLeft ? "chevron.left" : "chevron.right")
                             .font(.headline)
                             .frame(width: 34, height: 34)
                     }
@@ -283,12 +334,18 @@ struct ComicReaderView: View {
                 }
 
                 HStack {
-                    Text(settings.direction.shortLabel)
+                    Text(effectiveDirection.shortLabel)
                         .font(.caption2.weight(.bold))
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
                         .background(Color.accentColor.opacity(0.2), in: Capsule())
                         .foregroundStyle(Color.accentColor)
+
+                    if settings.colorFilter != .none {
+                        Text(settings.colorFilter.rawValue)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
 
                     Spacer()
 
@@ -313,77 +370,111 @@ struct ComicReaderView: View {
     // MARK: - Quick Reader Settings Popover
 
     private var readerSettingsPopover: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text("Reader Options")
-                .font(.headline)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                Text("Reader Options")
+                    .font(.headline)
 
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Layout")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Picker("Layout", selection: $settings.layout) {
-                    ForEach(ReadingLayout.allCases) { layout in
-                        Label(layout.rawValue, systemImage: layout.iconName).tag(layout)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Layout")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Picker("Layout", selection: $settings.layout) {
+                        ForEach(ReadingLayout.allCases) { layout in
+                            Label(layout.rawValue, systemImage: layout.iconName).tag(layout)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Direction (This Book)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Picker("Direction", selection: Binding(
+                        get: { effectiveDirection },
+                        set: { newDir in
+                            book.readingDirectionOverrideRaw = newDir.rawValue
+                            try? modelContext.save()
+                        }
+                    )) {
+                        Text("Left → Right").tag(ReadingDirection.leftToRight)
+                        Text("Right → Left (Manga)").tag(ReadingDirection.rightToLeft)
+                    }
+                    .pickerStyle(.segmented)
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Page Fit")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Picker("Page Fit", selection: $settings.pageFit) {
+                        ForEach(PageFitMode.allCases) { fit in
+                            Text(fit.rawValue).tag(fit)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+
+                if settings.layout == .doublePage {
+                    Toggle("First Page Solo (Cover Offset)", isOn: $settings.coverPageSoloInDoubleMode)
+                        .font(.subheadline)
+                    Toggle("Smart Wide-Page Splash", isOn: $settings.smartWidePageDetection)
+                        .font(.subheadline)
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Color Filter")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Picker("Color Filter", selection: $settings.colorFilter) {
+                        ForEach(ReaderColorFilter.allCases) { filter in
+                            Text(filter.rawValue).tag(filter)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Background")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 12) {
+                        ForEach(ReaderBackground.allCases) { bg in
+                            Button {
+                                settings.background = bg
+                            } label: {
+                                Circle()
+                                    .fill(bg.color)
+                                    .frame(width: 34, height: 34)
+                                    .overlay(
+                                        Circle()
+                                            .strokeBorder(
+                                                settings.background == bg ? Color.accentColor : Color.gray.opacity(0.45),
+                                                lineWidth: settings.background == bg ? 3 : 1
+                                            )
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
                 }
-                .pickerStyle(.segmented)
-            }
 
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Direction")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Picker("Direction", selection: $settings.direction) {
-                    Text("Left → Right").tag(ReadingDirection.leftToRight)
-                    Text("Right → Left (Manga)").tag(ReadingDirection.rightToLeft)
-                }
-                .pickerStyle(.segmented)
-            }
-
-            if settings.layout == .doublePage {
-                Toggle("First Page Solo (Cover Offset)", isOn: $settings.coverPageSoloInDoubleMode)
-                    .font(.subheadline)
-            }
-
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Background")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                HStack(spacing: 12) {
-                    ForEach(ReaderBackground.allCases) { bg in
-                        Button {
-                            settings.background = bg
-                        } label: {
-                            Circle()
-                                .fill(bg.color)
-                                .frame(width: 34, height: 34)
-                                .overlay(
-                                    Circle()
-                                        .strokeBorder(
-                                            settings.background == bg ? Color.accentColor : Color.gray.opacity(0.45),
-                                            lineWidth: settings.background == bg ? 3 : 1
-                                        )
-                                )
-                        }
-                        .buttonStyle(.plain)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Image(systemName: "sun.min")
+                        Slider(value: $screenBrightness, in: 0.05...1.0)
+                            .onChange(of: screenBrightness) { _, newVal in
+                                UIScreen.main.brightness = newVal
+                            }
+                        Image(systemName: "sun.max.fill")
                     }
+                    .foregroundStyle(.secondary)
                 }
             }
-
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Image(systemName: "sun.min")
-                    Slider(value: $screenBrightness, in: 0.05...1.0)
-                        .onChange(of: screenBrightness) { _, newVal in
-                            UIScreen.main.brightness = newVal
-                        }
-                    Image(systemName: "sun.max.fill")
-                }
-                .foregroundStyle(.secondary)
-            }
+            .padding(20)
         }
-        .padding(20)
-        .frame(width: 340)
+        .frame(width: 360, height: 470)
     }
 
     private func errorStateView(_ message: String) -> some View {
@@ -407,6 +498,8 @@ struct ComicReaderView: View {
     // MARK: - Helpers
 
     private func openBook() async {
+        provider = nil
+        loadError = nil
         do {
             let loadedProvider = try ComicPageProviderFactory.makeProvider(for: book, credentials: credentials)
             self.provider = loadedProvider
@@ -423,13 +516,34 @@ struct ComicReaderView: View {
         }
     }
 
-    private func saveProgress() {
+    private func saveProgress(immediateSync: Bool = false) {
         book.currentPage = currentPageIndex
         book.lastReadAt = .now
-        if totalPages > 0 && currentPageIndex >= totalPages - 1 {
+        let completed = totalPages > 0 && currentPageIndex >= totalPages - 1
+        if completed {
             book.isCompleted = true
         }
         try? modelContext.save()
+
+        // Two-way Komga REST API progress sync
+        if settings.komgaProgressSyncEnabled,
+           let komgaBookID = KomgaSyncService.extractKomgaBookID(from: book),
+           let origin = KomgaSyncService.extractBaseOrigin(from: book.streamTemplateURLString ?? book.downloadURLString) {
+            let bookID = book.id
+            let pageOneBased = currentPageIndex + 1
+            let creds = credentials
+            Task {
+                await KomgaSyncService.shared.scheduleSync(
+                    bookID: bookID,
+                    komgaBookID: komgaBookID,
+                    serverOrigin: origin,
+                    pageOneBased: pageOneBased,
+                    completed: completed,
+                    credentials: creds,
+                    immediate: immediateSync
+                )
+            }
+        }
     }
 
     private func handleTapZone(_ zone: TapZone, doubleSpread: Bool) {
@@ -440,13 +554,13 @@ struct ComicReaderView: View {
                 showHUD.toggle()
             }
         case .left:
-            if settings.direction == .rightToLeft {
+            if effectiveDirection == .rightToLeft {
                 stepForward(by: step)
             } else {
                 stepBackward(by: step)
             }
         case .right:
-            if settings.direction == .rightToLeft {
+            if effectiveDirection == .rightToLeft {
                 stepBackward(by: step)
             } else {
                 stepForward(by: step)
@@ -500,17 +614,47 @@ struct ComicReaderView: View {
     }
 }
 
-// MARK: - Async Spread Loader Cell
+// MARK: - Color Filter Modifier
+
+private struct ReaderColorFilterModifier: ViewModifier {
+    let filter: ReaderColorFilter
+
+    func body(content: Content) -> some View {
+        switch filter {
+        case .none:
+            content
+        case .warmPaper:
+            content
+                .colorMultiply(Color(red: 1.0, green: 0.94, blue: 0.84))
+        case .invert:
+            content
+                .colorInvert()
+        case .highContrast:
+            content
+                .contrast(1.18)
+                .saturation(1.08)
+        }
+    }
+}
+
+// MARK: - Async Spread Loader Cell (with Smart Wide-Page Splash Detection)
 
 private struct SpreadPageLoaderView: View {
     let provider: ComicPageProvider
     let spread: PageSpread
     let direction: ReadingDirection
+    let pageFit: PageFitMode
+    let smartWidePage: Bool
     let background: ReaderBackground
     let onTapZone: (TapZone) -> Void
 
     @State private var primaryImage: UIImage?
     @State private var secondaryImage: UIImage?
+
+    private func isWideSplash(_ image: UIImage?) -> Bool {
+        guard smartWidePage, let image, image.size.height > 0 else { return false }
+        return (image.size.width / image.size.height) > 1.15
+    }
 
     var body: some View {
         ZStack {
@@ -518,15 +662,18 @@ private struct SpreadPageLoaderView: View {
                 ProgressView()
                     .tint(background.isLight ? .gray : .white)
             } else {
+                let renderPrimarySolo = isWideSplash(primaryImage) || isWideSplash(secondaryImage)
+                let effectiveSecondary: UIImage? = renderPrimarySolo ? nil : secondaryImage
+
                 let leftImg: UIImage? = {
-                    if let secondaryImage {
-                        return direction == .rightToLeft ? secondaryImage : primaryImage
+                    if let effectiveSecondary {
+                        return direction == .rightToLeft ? effectiveSecondary : primaryImage
                     }
                     return primaryImage
                 }()
                 let rightImg: UIImage? = {
-                    if let secondaryImage {
-                        return direction == .rightToLeft ? primaryImage : secondaryImage
+                    if let effectiveSecondary {
+                        return direction == .rightToLeft ? primaryImage : effectiveSecondary
                     }
                     return nil
                 }()
@@ -534,6 +681,7 @@ private struct SpreadPageLoaderView: View {
                 ZoomableSpreadView(
                     leftImage: leftImg,
                     rightImage: rightImg,
+                    pageFit: pageFit,
                     backgroundColor: background.uiColor,
                     onTapZone: onTapZone
                 )

@@ -26,6 +26,30 @@ enum ReadingLayout: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum PageFitMode: String, Codable, CaseIterable, Identifiable {
+    case fitScreen = "Fit Screen"
+    case fitWidth = "Fit Width"
+
+    var id: String { rawValue }
+}
+
+enum ReaderColorFilter: String, Codable, CaseIterable, Identifiable {
+    case none = "Original"
+    case warmPaper = "Warm Paper"
+    case invert = "Night Invert"
+    case highContrast = "High Contrast"
+
+    var id: String { rawValue }
+    var iconName: String {
+        switch self {
+        case .none: return "circle.lefthalf.filled"
+        case .warmPaper: return "sun.haze.fill"
+        case .invert: return "moon.fill"
+        case .highContrast: return "contrast"
+        }
+    }
+}
+
 enum ReaderBackground: String, Codable, CaseIterable, Identifiable {
     case pureBlack = "Pure Black"
     case charcoal = "Charcoal"
@@ -80,14 +104,26 @@ final class ReaderSettings {
     var layout: ReadingLayout {
         didSet { defaults.set(layout.rawValue, forKey: "reader.layout") }
     }
+    var pageFit: PageFitMode {
+        didSet { defaults.set(pageFit.rawValue, forKey: "reader.pageFit") }
+    }
+    var colorFilter: ReaderColorFilter {
+        didSet { defaults.set(colorFilter.rawValue, forKey: "reader.colorFilter") }
+    }
     var background: ReaderBackground {
         didSet { defaults.set(background.rawValue, forKey: "reader.background") }
     }
     var coverPageSoloInDoubleMode: Bool {
         didSet { defaults.set(coverPageSoloInDoubleMode, forKey: "reader.coverSolo") }
     }
+    var smartWidePageDetection: Bool {
+        didSet { defaults.set(smartWidePageDetection, forKey: "reader.smartWidePage") }
+    }
     var showPageNumberOverlay: Bool {
         didSet { defaults.set(showPageNumberOverlay, forKey: "reader.showPageOverlay") }
+    }
+    var groupLibraryBySeries: Bool {
+        didSet { defaults.set(groupLibraryBySeries, forKey: "library.groupBySeries") }
     }
     var gridDensity: GridDensity {
         didSet { defaults.set(gridDensity.rawValue, forKey: "library.gridDensity") }
@@ -95,15 +131,23 @@ final class ReaderSettings {
     var streamMaxWidth: Int {
         didSet { defaults.set(streamMaxWidth, forKey: "opds.streamMaxWidth") }
     }
+    var komgaProgressSyncEnabled: Bool {
+        didSet { defaults.set(komgaProgressSyncEnabled, forKey: "komga.progressSync") }
+    }
 
     private init() {
         self.direction = ReadingDirection(rawValue: defaults.string(forKey: "reader.direction") ?? "") ?? .leftToRight
         self.layout = ReadingLayout(rawValue: defaults.string(forKey: "reader.layout") ?? "") ?? .doublePage
+        self.pageFit = PageFitMode(rawValue: defaults.string(forKey: "reader.pageFit") ?? "") ?? .fitScreen
+        self.colorFilter = ReaderColorFilter(rawValue: defaults.string(forKey: "reader.colorFilter") ?? "") ?? .none
         self.background = ReaderBackground(rawValue: defaults.string(forKey: "reader.background") ?? "") ?? .pureBlack
         self.coverPageSoloInDoubleMode = defaults.object(forKey: "reader.coverSolo") as? Bool ?? true
+        self.smartWidePageDetection = defaults.object(forKey: "reader.smartWidePage") as? Bool ?? true
         self.showPageNumberOverlay = defaults.object(forKey: "reader.showPageOverlay") as? Bool ?? false
+        self.groupLibraryBySeries = defaults.object(forKey: "library.groupBySeries") as? Bool ?? true
         self.gridDensity = GridDensity(rawValue: defaults.string(forKey: "library.gridDensity") ?? "") ?? .comfortable
         let savedWidth = defaults.integer(forKey: "opds.streamMaxWidth")
         self.streamMaxWidth = savedWidth > 0 ? savedWidth : 2048
+        self.komgaProgressSyncEnabled = defaults.object(forKey: "komga.progressSync") as? Bool ?? true
     }
 }

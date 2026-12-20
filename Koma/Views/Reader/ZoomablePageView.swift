@@ -8,10 +8,11 @@ enum TapZone {
 }
 
 /// Hardware-accelerated UIScrollView container for smooth pinch-to-zoom, double-tap zoom,
-/// single-page or side-by-side double-page spreads, and non-conflicting tap zones.
+/// single-page or side-by-side double-page spreads, Page Fit mode, and non-conflicting tap zones.
 struct ZoomableSpreadView: UIViewRepresentable {
     let leftImage: UIImage?
     let rightImage: UIImage?
+    let pageFit: PageFitMode
     let backgroundColor: UIColor
     let onTapZone: (TapZone) -> Void
 
@@ -88,12 +89,16 @@ struct ZoomableSpreadView: UIViewRepresentable {
         scrollView.backgroundColor = backgroundColor
         context.coordinator.onTapZone = onTapZone
 
+        let contentMode: UIView.ContentMode = (pageFit == .fitWidth) ? .scaleAspectFill : .scaleAspectFit
+
         let leftView = context.coordinator.leftImageView
         let rightView = context.coordinator.rightImageView
 
+        leftView?.contentMode = contentMode
         leftView?.image = leftImage
         leftView?.isHidden = (leftImage == nil)
 
+        rightView?.contentMode = contentMode
         rightView?.image = rightImage
         rightView?.isHidden = (rightImage == nil)
     }

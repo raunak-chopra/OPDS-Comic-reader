@@ -1,6 +1,26 @@
 import SwiftUI
 import SwiftData
 
+private struct SeriesStack: Identifiable {
+    let id: String
+    let title: String
+    let books: [ComicBook]
+
+    var leadBook: ComicBook {
+        books.first(where: { $0.isInProgress }) ?? books.first!
+    }
+
+    var unreadCount: Int {
+        books.filter { !$0.isCompleted }.count
+    }
+
+    var averageProgress: Double {
+        guard !books.isEmpty else { return 0 }
+        let sum = books.reduce(0.0) { $0 + $1.progressFraction }
+        return sum / Double(books.count)
+    }
+}
+
 struct LibraryView: View {
     enum FilterMode: String, CaseIterable, Identifiable {
         case all = "All"
@@ -62,68 +82,197 @@ struct LibraryView: View {
         }
     }
 
+    private var seriesStacks: [SeriesStack] {
+        let grouped = Dictionary(grouping: filteredBooks) { book in
+            book.seriesTitle.isEmpty ? "Singles" : book.seriesTitle
+        }
+        return grouped.map { key, items in
+            let sorted = items.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+            return SeriesStack(id: key, title: key, books: sorted)
+        }
+        .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    }
+
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                filterBar
+        VStack(spacing: 0) {
+            filterBar
 
-                if filteredBooks.isEmpty {
-                    ContentUnavailableView(
-                        searchText.isEmpty ? "No Comics Here" : "No Matches",
-                        systemImage: "books.vertical",
-                        description: Text(searchText.isEmpty
-                            ? "Download or stream comics from your OPDS server and they will appear in your library."
-                            : "Try a different search term or filter.")
-                    )
-                } else {
-                    ScrollView {
-                        LazyVGrid(
-                            columns: [GridItem(.adaptive(minimum: settings.gridDensity.minItemWidth, maximum: 260), spacing: 20)],
-                            spacing: 24
-                        ) {
-                            ForEach(filteredBooks) { book in
-                                Button {
-                                    onOpenBook(book)
-                                } label: {
-                                    ComicCardView(book: book, credentials: credentials(for: book))
-                                }
-                                .buttonStyle(.plain)
-                                .contextMenu {
-                                    bookContextMenu(for: book)
-                                }
-                            }
-                        }
-                        .padding(24)
-                    }
-                }
-            }
-            .background(Color(uiColor: .systemGroupedBackground))
-            .navigationTitle("Library")
-            .searchable(text: $searchText, prompt: "Search comics or series")
-            .toolbar {
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    Menu {
-                        Picker("Sort By", selection: $sort) {
-                            ForEach(SortMode.allCases) { mode in
-                                Text(mode.rawValue).tag(mode)
-                            }
-                        }
-                    } label: {
-                        Label("Sort", systemImage: "arrow.up.arrow.down")
-                    }
-
-                    Menu {
-                        Picker("Grid Size", selection: $settings.gridDensity) {
-                            ForEach(GridDensity.allCases) { density in
-                                Text(density.rawValue).tag(density)
-                            }
-                        }
-                    } label: {
-                        Label("Grid", systemImage: "square.grid.2x2")
+            if filteredBooks.isEmpty {
+                ContentUnavailableView(
+                    searchText.isEmpty ? "No Comics Here" : "No Matches",
+                    systemImage: "books.vertical",
+                    description: Text(searchText.isEmpty
+                        ? "Download or stream comics from your Komga / OPDS server and they will appear in your library."
+                        : "Try a different search term or filter.")
+                )
+            } else {
+                ScrollView {
+                    if settings.groupLibraryBySeries && searchText.isEmpty {
+                        seriesGrid
+                    } else {
+                        issuesGrid(filteredBooks)
                     }
                 }
             }
         }
+        .background(Color(uiColor: .systemGroupedBackground))
+        .navigationTitle("Library")
+        .searchable(text: $searchText, prompt: "Search comics or series")
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        settings.groupLibraryBySeries.toggle()
+                    }
+                } label: {
+                    Label(
+                        settings.groupLibraryBySeries ? "Show All Issues" : "Group by Series",
+                        systemImage: settings.groupLibraryBySeries ? "square.stack.3d.up.fill" : "square.stack.3d.up"
+                    )
+                }
+
+                Menu {
+                    Picker("Sort By", selection: $sort) {
+                        ForEach(SortMode.allCases) { mode in
+                            Text(mode.rawValue).tag(mode)
+                        }
+                    }
+                } label: {
+                    Label("Sort", systemImage: "arrow.up.arrow.down")
+                }
+
+                Menu {
+                    Picker("Grid Size", selection: $settings.gridDensity) {
+                        ForEach(GridDensity.allCases) { density in
+                            Text(density.rawValue).tag(density)
+                        }
+                    }
+                } label: {
+                    Label("Grid", systemImage: "square.grid.2x2")
+                }
+            }
+        }
+    }
+
+    private var seriesGrid: some View {
+        LazyVGrid(
+            columns: [GridItem(.adaptive(minimum: settings.gridDensity.minItemWidth, maximum: 260), spacing: 22)],
+            spacing: 26
+        ) {
+            ForEach(seriesStacks) { stack in
+                if stack.books.count == 1, let single = stack.books.first {
+                    Button {
+                        onOpenBook(single)
+                    } label: {
+                        ComicCardView(book: single, credentials: credentials(for: single))
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu { bookContextMenu(for: single) }
+                } else {
+                    NavigationLink {
+                        SeriesDetailView(
+                            seriesTitle: stack.title,
+                            books: stack.books,
+                            credentialsProvider: credentials(for:),
+                            onOpenBook: onOpenBook,
+                            onDeleteBook: deleteBook
+                        )
+                    } label: {
+                        seriesStackCard(stack)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(24)
+    }
+
+    private func seriesStackCard(_ stack: SeriesStack) -> some View {
+        let lead = stack.leadBook
+        return VStack(alignment: .leading, spacing: 8) {
+            ZStack(alignment: .bottom) {
+                // Layered Panels-style back cards
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color.white.opacity(0.08))
+                    .aspectRatio(0.66, contentMode: .fit)
+                    .scaleEffect(0.92)
+                    .offset(y: -10)
+
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color.white.opacity(0.13))
+                    .aspectRatio(0.66, contentMode: .fit)
+                    .scaleEffect(0.96)
+                    .offset(y: -5)
+
+                ComicCoverImage(
+                    localURL: lead.localCoverURL,
+                    remoteURL: lead.remoteCoverURLString.flatMap(URL.init(string:)),
+                    credentials: credentials(for: lead),
+                    title: stack.title
+                )
+
+                // Issue count badge
+                VStack {
+                    HStack {
+                        Spacer()
+                        Text("\(stack.books.count)")
+                            .font(.caption2.bold().monospacedDigit())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(.black.opacity(0.75), in: Capsule())
+                    }
+                    .padding(7)
+                    Spacer()
+                }
+
+                if stack.averageProgress > 0 && stack.unreadCount > 0 {
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(.black.opacity(0.55))
+                            Capsule().fill(Color.accentColor)
+                                .frame(width: max(6, geo.size.width * stack.averageProgress))
+                        }
+                    }
+                    .frame(height: 5)
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 8)
+                }
+            }
+            .padding(.top, 10)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(stack.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+
+                Text(stack.unreadCount == 0 ? "Completed" : "\(stack.unreadCount) unread of \(stack.books.count)")
+                    .font(.caption)
+                    .foregroundStyle(stack.unreadCount == 0 ? .green : .secondary)
+            }
+        }
+    }
+
+    private func issuesGrid(_ items: [ComicBook]) -> some View {
+        LazyVGrid(
+            columns: [GridItem(.adaptive(minimum: settings.gridDensity.minItemWidth, maximum: 260), spacing: 20)],
+            spacing: 24
+        ) {
+            ForEach(items) { book in
+                Button {
+                    onOpenBook(book)
+                } label: {
+                    ComicCardView(book: book, credentials: credentials(for: book))
+                }
+                .buttonStyle(.plain)
+                .contextMenu {
+                    bookContextMenu(for: book)
+                }
+            }
+        }
+        .padding(24)
     }
 
     private var filterBar: some View {
@@ -213,5 +362,42 @@ struct LibraryView: View {
     private func credentials(for book: ComicBook) -> ServerCredentials? {
         guard let sid = book.serverID, let server = servers.first(where: { $0.id == sid }) else { return nil }
         return ServerCredentials(server: server)
+    }
+}
+
+private struct SeriesDetailView: View {
+    let seriesTitle: String
+    let books: [ComicBook]
+    let credentialsProvider: (ComicBook) -> ServerCredentials?
+    let onOpenBook: (ComicBook) -> Void
+    let onDeleteBook: (ComicBook) -> Void
+
+    private let settings = ReaderSettings.shared
+
+    var body: some View {
+        ScrollView {
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: settings.gridDensity.minItemWidth, maximum: 260), spacing: 20)],
+                spacing: 24
+            ) {
+                ForEach(books) { book in
+                    Button {
+                        onOpenBook(book)
+                    } label: {
+                        ComicCardView(book: book, credentials: credentialsProvider(book))
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu {
+                        Button { onOpenBook(book) } label: { Label("Read", systemImage: "book.open") }
+                        Button(role: .destructive) { onDeleteBook(book) } label: {
+                            Label(book.isDownloaded ? "Delete Download" : "Remove", systemImage: "trash")
+                        }
+                    }
+                }
+            }
+            .padding(24)
+        }
+        .background(Color(uiColor: .systemGroupedBackground))
+        .navigationTitle(seriesTitle)
     }
 }

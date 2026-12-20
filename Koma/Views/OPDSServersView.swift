@@ -11,73 +11,71 @@ struct OPDSServersView: View {
     let onOpenBook: (ComicBook) -> Void
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if servers.isEmpty {
-                    ContentUnavailableView {
-                        Label("No OPDS Servers", systemImage: "server.rack")
-                    } description: {
-                        Text("Add your Komga or OPDS 1.2 server to browse libraries, stream pages instantly, or download issues for offline reading.")
-                    } actions: {
-                        Button("Add Komga / OPDS Server") {
-                            showingAddServer = true
-                        }
-                        .buttonStyle(.borderedProminent)
+        Group {
+            if servers.isEmpty {
+                ContentUnavailableView {
+                    Label("No OPDS Servers", systemImage: "server.rack")
+                } description: {
+                    Text("Add your Komga or OPDS 1.2 server to browse libraries, stream pages instantly, or download issues for offline reading.")
+                } actions: {
+                    Button("Add Komga / OPDS Server") {
+                        showingAddServer = true
                     }
-                } else {
-                    List {
-                        Section {
-                            ForEach(servers) { server in
-                                if let catalogURL = server.catalogURL {
-                                    NavigationLink {
-                                        OPDSBrowserView(
-                                            server: server,
-                                            feedURL: catalogURL,
-                                            title: server.name,
-                                            onOpenBook: onOpenBook
-                                        )
+                    .buttonStyle(.borderedProminent)
+                }
+            } else {
+                List {
+                    Section {
+                        ForEach(servers) { server in
+                            if let catalogURL = server.catalogURL {
+                                NavigationLink {
+                                    OPDSBrowserView(
+                                        server: server,
+                                        feedURL: catalogURL,
+                                        title: server.name,
+                                        onOpenBook: onOpenBook
+                                    )
+                                } label: {
+                                    serverRow(server)
+                                }
+                                .swipeActions(edge: .trailing) {
+                                    Button(role: .destructive) {
+                                        deleteServer(server)
                                     } label: {
-                                        serverRow(server)
+                                        Label("Delete", systemImage: "trash")
                                     }
-                                    .swipeActions(edge: .trailing) {
-                                        Button(role: .destructive) {
-                                            deleteServer(server)
-                                        } label: {
-                                            Label("Delete", systemImage: "trash")
-                                        }
-                                        Button {
-                                            serverToEdit = server
-                                        } label: {
-                                            Label("Edit", systemImage: "pencil")
-                                        }
-                                        .tint(.blue)
+                                    Button {
+                                        serverToEdit = server
+                                    } label: {
+                                        Label("Edit", systemImage: "pencil")
                                     }
+                                    .tint(.blue)
                                 }
                             }
-                        } header: {
-                            Text("Connected Servers")
-                        } footer: {
-                            Text("Komga servers support instant OPDS-PSE page streaming as well as full CBZ/CBR offline downloads.")
                         }
+                    } header: {
+                        Text("Connected Servers")
+                    } footer: {
+                        Text("Komga servers support instant OPDS-PSE page streaming, two-way reading progress sync, and full CBZ/CBR offline downloads.")
                     }
                 }
             }
-            .navigationTitle("OPDS Servers")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showingAddServer = true
-                    } label: {
-                        Label("Add Server", systemImage: "plus")
-                    }
+        }
+        .navigationTitle("OPDS Servers")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    showingAddServer = true
+                } label: {
+                    Label("Add Server", systemImage: "plus")
                 }
             }
-            .sheet(isPresented: $showingAddServer) {
-                AddEditServerSheet(existingServer: nil)
-            }
-            .sheet(item: $serverToEdit) { server in
-                AddEditServerSheet(existingServer: server)
-            }
+        }
+        .sheet(isPresented: $showingAddServer) {
+            AddEditServerSheet(existingServer: nil)
+        }
+        .sheet(item: $serverToEdit) { server in
+            AddEditServerSheet(existingServer: server)
         }
     }
 

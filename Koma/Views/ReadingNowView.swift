@@ -19,29 +19,27 @@ struct ReadingNowView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 32) {
-                    if continueReading.isEmpty && recentlyDownloaded.isEmpty {
-                        emptyStateView
-                    } else {
-                        if !continueReading.isEmpty {
-                            continueReadingSection
-                        }
-                        if !recentlyDownloaded.isEmpty {
-                            recentlyAddedSection
-                        }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 32) {
+                if continueReading.isEmpty && recentlyDownloaded.isEmpty {
+                    emptyStateView
+                } else {
+                    if !continueReading.isEmpty {
+                        continueReadingSection
                     }
-
-                    if !servers.isEmpty {
-                        serversQuickSection
+                    if !recentlyDownloaded.isEmpty {
+                        recentlyAddedSection
                     }
                 }
-                .padding(.vertical, 20)
+
+                if !servers.isEmpty {
+                    serversQuickSection
+                }
             }
-            .background(Color(uiColor: .systemGroupedBackground))
-            .navigationTitle("Reading Now")
+            .padding(.vertical, 20)
         }
+        .background(Color(uiColor: .systemGroupedBackground))
+        .navigationTitle("Reading Now")
     }
 
     private var continueReadingSection: some View {
@@ -69,64 +67,81 @@ struct ReadingNowView: View {
 
     private func heroCard(for book: ComicBook) -> some View {
         let creds = credentials(for: book)
-        return HStack(spacing: 16) {
+        return ZStack {
+            // Subtle editorial blurred cover backdrop
             ComicCoverImage(
                 localURL: book.localCoverURL,
                 remoteURL: book.remoteCoverURLString.flatMap(URL.init(string:)),
                 credentials: creds,
-                title: book.title
+                title: ""
             )
-            .frame(width: 132)
+            .scaledToFill()
+            .frame(width: 360, height: 220)
+            .blur(radius: 36)
+            .opacity(0.28)
+            .clipped()
 
-            VStack(alignment: .leading, spacing: 8) {
-                if !book.seriesTitle.isEmpty {
-                    Text(book.seriesTitle.uppercased())
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(Color.accentColor)
-                        .lineLimit(1)
-                }
+            HStack(spacing: 16) {
+                ComicCoverImage(
+                    localURL: book.localCoverURL,
+                    remoteURL: book.remoteCoverURLString.flatMap(URL.init(string:)),
+                    credentials: creds,
+                    title: book.title
+                )
+                .frame(width: 132)
 
-                Text(book.title)
-                    .font(.headline)
-                    .foregroundStyle(.primary)
-                    .lineLimit(3)
-                    .multilineTextAlignment(.leading)
-
-                Spacer(minLength: 4)
-
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("Page \(book.currentPage + 1) of \(max(book.totalPages, 1))")
-                        Spacer()
-                        Text(book.progressPercentText)
-                            .fontWeight(.semibold)
+                VStack(alignment: .leading, spacing: 8) {
+                    if !book.seriesTitle.isEmpty {
+                        Text(book.seriesTitle.uppercased())
+                            .font(.caption2.weight(.bold))
                             .foregroundStyle(Color.accentColor)
+                            .lineLimit(1)
                     }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
 
-                    ProgressView(value: book.progressFraction)
-                        .tint(Color.accentColor)
-                }
+                    Text(book.title)
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                        .lineLimit(3)
+                        .multilineTextAlignment(.leading)
 
-                HStack(spacing: 6) {
-                    Image(systemName: "play.fill")
-                    Text("Resume")
+                    Spacer(minLength: 4)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Page \(book.currentPage + 1) of \(max(book.totalPages, 1))")
+                            Spacer()
+                            Text(book.progressPercentText)
+                                .fontWeight(.semibold)
+                                .foregroundStyle(Color.accentColor)
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                        ProgressView(value: book.progressFraction)
+                            .tint(Color.accentColor)
+                    }
+
+                    HStack(spacing: 6) {
+                        Image(systemName: "play.fill")
+                        Text("Resume")
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .background(Color.accentColor, in: Capsule())
                 }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
-                .background(Color.accentColor, in: Capsule())
+                .frame(width: 185, alignment: .leading)
+                .padding(.vertical, 6)
             }
-            .frame(width: 180, alignment: .leading)
-            .padding(.vertical, 6)
+            .padding(14)
         }
-        .padding(14)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .frame(width: 360, height: 220)
+        .background(Color(uiColor: .secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.06), lineWidth: 1)
+                .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
         )
     }
 

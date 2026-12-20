@@ -43,6 +43,11 @@ struct OPDSBrowserView: View {
         entries.filter { $0.isBook }
     }
 
+    private var downloadableBooksCount: Int {
+        let downloadedIDs = Set(localBooks.filter { $0.isDownloaded }.map { $0.remoteID })
+        return bookEntries.filter { $0.acquisitionLink != nil && !downloadedIDs.contains($0.id) }.count
+    }
+
     var body: some View {
         Group {
             if isLoading && entries.isEmpty {
@@ -98,6 +103,25 @@ struct OPDSBrowserView: View {
         }
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle(title)
+        .toolbar {
+            if downloadableBooksCount > 0 {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        let existingIDs = Set(localBooks.filter { $0.isDownloaded }.map { $0.remoteID })
+                        downloadManager.downloadBatch(
+                            entries: bookEntries,
+                            existingLocalIDs: existingIDs,
+                            feedBaseURL: currentBaseURL,
+                            seriesTitle: title,
+                            server: server,
+                            modelContext: modelContext
+                        )
+                    } label: {
+                        Label("Download All (\(downloadableBooksCount))", systemImage: "arrow.down.circle.fill")
+                    }
+                }
+            }
+        }
         .searchable(text: $searchQuery, prompt: "Search this catalog")
         .onSubmit(of: .search) {
             Task { await performSearch() }
@@ -240,7 +264,6 @@ struct OPDSBrowserView: View {
                                 title: entry.title
                             )
 
-                            // Status badges
                             VStack {
                                 HStack {
                                     Text(entry.detectedFormat.displayBadge)
@@ -386,44 +409,66 @@ struct OPDSBookDetailSheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                HStack(alignment: .top, spacing: 22) {
+                ZStack(alignment: .top) {
+                    // Editorial blurred cover backdrop
                     ComicCoverImage(
                         localURL: existingBook?.localCoverURL,
                         remoteURL: entry.fullImageLink?.resolvedURL(relativeTo: feedBaseURL),
                         credentials: ServerCredentials(server: server),
-                        title: entry.title
+                        title: ""
                     )
-                    .frame(width: 165)
+                    .scaledToFill()
+                    .frame(height: 290)
+                    .blur(radius: 44)
+                    .opacity(0.32)
+                    .mask(
+                        LinearGradient(
+                            colors: [.black, .black.opacity(0.4), .clear],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .clipped()
 
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text(seriesTitle.uppercased())
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(Color.accentColor)
+                    HStack(alignment: .top, spacing: 22) {
+                        ComicCoverImage(
+                            localURL: existingBook?.localCoverURL,
+                            remoteURL: entry.fullImageLink?.resolvedURL(relativeTo: feedBaseURL),
+                            credentials: ServerCredentials(server: server),
+                            title: entry.title
+                        )
+                        .frame(width: 165)
 
-                        Text(entry.title)
-                            .font(.title2.bold())
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text(seriesTitle.uppercased())
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(Color.accentColor)
 
-                        if !entry.author.isEmpty {
-                            Text(entry.author)
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
+                            Text(entry.title)
+                                .font(.title2.bold())
 
-                        HStack(spacing: 10) {
-                            Label(entry.detectedFormat.displayBadge, systemImage: "doc.zipper")
-                            if let pages = entry.pageCount ?? existingBook?.totalPages, pages > 0 {
-                                Label("\(pages) pages", systemImage: "book.pages")
+                            if !entry.author.isEmpty {
+                                Text(entry.author)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
                             }
-                        }
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
 
-                        actionButtons
-                            .padding(.top, 6)
+                            HStack(spacing: 10) {
+                                Label(entry.detectedFormat.displayBadge, systemImage: "doc.zipper")
+                                if let pages = entry.pageCount ?? existingBook?.totalPages, pages > 0 {
+                                    Label("\(pages) pages", systemImage: "book.pages")
+                                }
+                            }
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+
+                            actionButtons
+                                .padding(.top, 6)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(24)
                 }
-                .padding(24)
 
                 if !entry.summary.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
@@ -478,7 +523,7 @@ struct OPDSBookDetailSheet: View {
                 VStack(alignment: .leading, spacing: 6) {
                     ProgressView(value: active.progress)
                     HStack {
-                        Text("Downloading... \(Int(active.progress * 100))%")
+                        Text(active.state == .queued ? "Queued..." : "Downloading... \(Int(active.progress * 100))%")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Spacer()

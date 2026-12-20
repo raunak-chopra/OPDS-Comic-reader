@@ -2,13 +2,37 @@ import Foundation
 import SwiftData
 import UIKit
 
+enum DownloadState: Equatable {
+    case queued
+    case downloading(progress: Double)
+    case failed(String)
+}
+
 struct ActiveDownload: Identifiable {
     let id: String // remoteID
     let title: String
-    var progress: Double // 0.0 ... 1.0
+    let seriesTitle: String
+    var state: DownloadState
     var bytesReceived: Int64
     var totalBytes: Int64
-    var errorMessage: String?
+
+    var progress: Double {
+        if case .downloading(let p) = state { return p }
+        return 0
+    }
+
+    var errorMessage: String? {
+        if case .failed(let msg) = state { return msg }
+        return nil
+    }
+}
+
+private struct QueuedDownloadJob {
+    let entry: OPDSEntry
+    let feedBaseURL: URL
+    let seriesTitle: String
+    let server: OPDSServer
+    let modelContext: ModelContext
 }
 
 @MainActor
@@ -17,22 +41,62 @@ final class DownloadManager {
     static let shared = DownloadManager()
 
     var activeDownloads: [String: ActiveDownload] = [:]
-    private var tasks: [String: Task<Void, Never>] = [:]
+
+    private let maxConcurrent = 2
+    private var queue: [QueuedDownloadJob] = []
+    private var runningTasks: [String: Task<Void, Never>] = [:]
 
     private init() {}
+
+    var activeCount: Int {
+        activeDownloads.values.filter {
+            if case .failed = $0.state { return false }
+            return true
+        }.count
+    }
+
+    var sortedDownloads: [ActiveDownload] {
+        activeDownloads.values.sorted { lhs, rhs in
+            lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
+        }
+    }
 
     func isDownloading(remoteID: String) -> Bool {
         activeDownloads[remoteID] != nil
     }
 
     func progress(for remoteID: String) -> Double? {
-        activeDownloads[remoteID]?.progress
+        guard let item = activeDownloads[remoteID] else { return nil }
+        switch item.state {
+        case .queued: return 0.0
+        case .downloading(let p): return p
+        case .failed: return nil
+        }
     }
 
     func cancelDownload(remoteID: String) {
-        tasks[remoteID]?.cancel()
-        tasks[remoteID] = nil
+        runningTasks[remoteID]?.cancel()
+        runningTasks[remoteID] = nil
+        queue.removeAll { $0.entry.id == remoteID }
         activeDownloads[remoteID] = nil
+        pumpQueue()
+    }
+
+    func clearFailed() {
+        for (id, item) in activeDownloads {
+            if case .failed = item.state {
+                activeDownloads[id] = nil
+            }
+        }
+    }
+
+    func cancelAll() {
+        for (_, task) in runningTasks {
+            task.cancel()
+        }
+        runningTasks.removeAll()
+        queue.removeAll()
+        activeDownloads.removeAll()
     }
 
     func download(
@@ -43,26 +107,79 @@ final class DownloadManager {
         modelContext: ModelContext
     ) {
         guard activeDownloads[entry.id] == nil else { return }
-        guard let acqLink = entry.acquisitionLink,
-              let downloadURL = acqLink.resolvedURL(relativeTo: feedBaseURL) else { return }
-
-        let credentials = ServerCredentials(server: server)
-        let format = entry.detectedFormat
-        let ext = format == .cbr ? "cbr" : "cbz"
-        let coverURL = entry.fullImageLink?.resolvedURL(relativeTo: feedBaseURL)
-        let streamURL = entry.pageStreamLink?.resolvedURL(relativeTo: feedBaseURL)?.absoluteString
-        let serverID = server.id
+        guard entry.acquisitionLink?.resolvedURL(relativeTo: feedBaseURL) != nil else { return }
 
         activeDownloads[entry.id] = ActiveDownload(
             id: entry.id,
             title: entry.title,
-            progress: 0.0,
+            seriesTitle: seriesTitle,
+            state: .queued,
             bytesReceived: 0,
-            totalBytes: 0,
-            errorMessage: nil
+            totalBytes: 0
         )
 
+        queue.append(
+            QueuedDownloadJob(
+                entry: entry,
+                feedBaseURL: feedBaseURL,
+                seriesTitle: seriesTitle,
+                server: server,
+                modelContext: modelContext
+            )
+        )
+        pumpQueue()
+    }
+
+    /// Batch-queues an entire series of OPDS entries (skipping any already downloaded).
+    func downloadBatch(
+        entries: [OPDSEntry],
+        existingLocalIDs: Set<String>,
+        feedBaseURL: URL,
+        seriesTitle: String,
+        server: OPDSServer,
+        modelContext: ModelContext
+    ) {
+        for entry in entries where entry.isBook && !existingLocalIDs.contains(entry.id) {
+            download(
+                entry: entry,
+                feedBaseURL: feedBaseURL,
+                seriesTitle: seriesTitle,
+                server: server,
+                modelContext: modelContext
+            )
+        }
+    }
+
+    private func pumpQueue() {
+        while runningTasks.count < maxConcurrent, !queue.isEmpty {
+            let job = queue.removeFirst()
+            startJob(job)
+        }
+    }
+
+    private func startJob(_ job: QueuedDownloadJob) {
+        let entry = job.entry
+        guard let acqLink = entry.acquisitionLink,
+              let downloadURL = acqLink.resolvedURL(relativeTo: job.feedBaseURL) else {
+            activeDownloads[entry.id] = nil
+            pumpQueue()
+            return
+        }
+
+        let credentials = ServerCredentials(server: job.server)
+        let format = entry.detectedFormat
+        let ext = format == .cbr ? "cbr" : "cbz"
+        let coverURL = entry.fullImageLink?.resolvedURL(relativeTo: job.feedBaseURL)
+        let streamURL = entry.pageStreamLink?.resolvedURL(relativeTo: job.feedBaseURL)?.absoluteString
+        let serverID = job.server.id
+
+        activeDownloads[entry.id]?.state = .downloading(progress: 0.0)
+
         let task = Task {
+            defer {
+                runningTasks[entry.id] = nil
+                pumpQueue()
+            }
             do {
                 var request = URLRequest(url: downloadURL)
                 credentials.applyAuth(to: &request)
@@ -98,7 +215,7 @@ final class DownloadManager {
                         if Date().timeIntervalSince(lastReport) > 0.12 {
                             lastReport = Date()
                             let frac = expectedLength > 0 ? min(0.99, Double(received) / Double(expectedLength)) : 0.25
-                            activeDownloads[entry.id]?.progress = frac
+                            activeDownloads[entry.id]?.state = .downloading(progress: frac)
                             activeDownloads[entry.id]?.bytesReceived = received
                             activeDownloads[entry.id]?.totalBytes = max(expectedLength, received)
                         }
@@ -108,7 +225,6 @@ final class DownloadManager {
                     try handle.write(contentsOf: buffer)
                 }
 
-                // Cache cover image locally
                 var coverFileName: String?
                 if let coverURL,
                    let coverData = try? await OPDSClient.shared.fetchImageData(url: coverURL, credentials: credentials) {
@@ -118,14 +234,11 @@ final class DownloadManager {
                     coverFileName = cName
                 }
 
-                // Detect page count from downloaded archive
                 let detectedPages = Self.countPages(at: destinationURL, format: format) ?? entry.pageCount ?? 0
 
-                // Upsert ComicBook in SwiftData
                 let entryID = entry.id
                 let descriptor = FetchDescriptor<ComicBook>(predicate: #Predicate { $0.remoteID == entryID })
-                if let existing = try? modelContext.fetch(descriptor).first {
-                    // Remove old file if replaced
+                if let existing = try? job.modelContext.fetch(descriptor).first {
                     if let oldURL = existing.localFileURL, oldURL != destinationURL {
                         try? FileManager.default.removeItem(at: oldURL)
                     }
@@ -139,7 +252,7 @@ final class DownloadManager {
                         remoteID: entry.id,
                         serverID: serverID,
                         title: entry.title,
-                        seriesTitle: seriesTitle,
+                        seriesTitle: job.seriesTitle,
                         author: entry.author,
                         summary: entry.summary,
                         format: format,
@@ -152,20 +265,18 @@ final class DownloadManager {
                         totalPages: detectedPages,
                         currentPage: max(0, (entry.lastReadPage ?? 1) - 1)
                     )
-                    modelContext.insert(book)
+                    job.modelContext.insert(book)
                 }
-                try? modelContext.save()
+                try? job.modelContext.save()
 
                 activeDownloads[entry.id] = nil
-                tasks[entry.id] = nil
             } catch {
                 if !Task.isCancelled {
-                    activeDownloads[entry.id]?.errorMessage = error.localizedDescription
+                    activeDownloads[entry.id]?.state = .failed(error.localizedDescription)
                 }
-                tasks[entry.id] = nil
             }
         }
-        tasks[entry.id] = task
+        runningTasks[entry.id] = task
     }
 
     private nonisolated static func countPages(at url: URL, format: ComicFormat) -> Int? {
