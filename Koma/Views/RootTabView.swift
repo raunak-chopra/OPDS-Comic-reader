@@ -303,12 +303,12 @@ struct RootTabView: View {
         }
     }
 
-    /// Finds the next issue in the same local series (sorted naturally by title).
+    /// Finds the next issue in the same local series/readlist (preserving OPDS feed order when known).
     private func localNextIssue(after book: ComicBook) -> ComicBook? {
         guard !book.seriesTitle.isEmpty else { return nil }
         let siblings = allBooks
             .filter { $0.seriesTitle == book.seriesTitle && $0.serverID == book.serverID }
-            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+            .sorted(by: ComicBook.readingOrderCompare)
         guard let idx = siblings.firstIndex(where: { $0.id == book.id }),
               idx + 1 < siblings.count else { return nil }
         return siblings[idx + 1]

@@ -75,7 +75,7 @@ struct LibraryView: View {
         case .series:
             return searched.sorted {
                 if $0.seriesTitle == $1.seriesTitle {
-                    return $0.title.localizedStandardCompare($1.title) == .orderedAscending
+                    return ComicBook.readingOrderCompare($0, $1)
                 }
                 return $0.seriesTitle.localizedStandardCompare($1.seriesTitle) == .orderedAscending
             }
@@ -87,7 +87,7 @@ struct LibraryView: View {
             book.seriesTitle.isEmpty ? "Singles" : book.seriesTitle
         }
         return grouped.map { key, items in
-            let sorted = items.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+            let sorted = items.sorted(by: ComicBook.readingOrderCompare)
             return SeriesStack(id: key, title: key, books: sorted)
         }
         .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
@@ -389,7 +389,7 @@ private struct SeriesDetailView: View {
             .filter { book in
                 isSinglesBucket ? book.seriesTitle.isEmpty : book.seriesTitle == seriesTitle
             }
-            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+            .sorted(by: ComicBook.readingOrderCompare)
     }
 
     private var downloadedBooks: [ComicBook] {

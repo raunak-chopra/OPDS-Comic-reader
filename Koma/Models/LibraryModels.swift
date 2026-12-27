@@ -123,6 +123,21 @@ final class ComicBook {
 
     /// Per-book reading direction override (nil = use app default).
     var readingDirectionOverrideRaw: String?
+    /// Position in the OPDS Read List or series feed when added/downloaded (preserves interleaved reading order offline).
+    var feedOrderIndex: Int?
+
+    static func readingOrderCompare(_ lhs: ComicBook, _ rhs: ComicBook) -> Bool {
+        switch (lhs.feedOrderIndex, rhs.feedOrderIndex) {
+        case let (l?, r?) where l != r:
+            return l < r
+        case (.some, .none):
+            return true
+        case (.none, .some):
+            return false
+        default:
+            return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
+        }
+    }
 
     var format: ComicFormat {
         get { ComicFormat(rawValue: formatRaw) ?? .unknown }
@@ -180,7 +195,8 @@ final class ComicBook {
         currentPage: Int = 0,
         isCompleted: Bool = false,
         lastReadAt: Date? = nil,
-        addedAt: Date = .now
+        addedAt: Date = .now,
+        feedOrderIndex: Int? = nil
     ) {
         self.id = id
         self.remoteID = remoteID
@@ -201,5 +217,6 @@ final class ComicBook {
         self.isCompleted = isCompleted
         self.lastReadAt = lastReadAt
         self.addedAt = addedAt
+        self.feedOrderIndex = feedOrderIndex
     }
 }

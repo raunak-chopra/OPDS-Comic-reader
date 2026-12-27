@@ -34,6 +34,7 @@ private struct QueuedDownloadJob {
     let serverID: UUID
     let credentials: ServerCredentials
     let modelContext: ModelContext
+    let feedOrderIndex: Int?
 }
 
 /// Thread-safe, off-main-thread URLSessionDownloadDelegate that streams comic archives directly to disk.
@@ -238,7 +239,8 @@ final class DownloadManager {
         feedBaseURL: URL,
         seriesTitle: String,
         server: OPDSServer,
-        modelContext: ModelContext
+        modelContext: ModelContext,
+        feedOrderIndex: Int? = nil
     ) {
         guard activeDownloads[entry.id] == nil else { return }
         guard entry.acquisitionLink?.resolvedURL(relativeTo: feedBaseURL) != nil else { return }
@@ -259,7 +261,8 @@ final class DownloadManager {
                 seriesTitle: seriesTitle,
                 serverID: server.id,
                 credentials: ServerCredentials(server: server),
-                modelContext: modelContext
+                modelContext: modelContext,
+                feedOrderIndex: feedOrderIndex
             )
         )
         pumpQueue()
@@ -273,13 +276,14 @@ final class DownloadManager {
         server: OPDSServer,
         modelContext: ModelContext
     ) {
-        for entry in entries where entry.isBook && !existingLocalIDs.contains(entry.id) {
+        for (idx, entry) in entries.enumerated() where entry.isBook && !existingLocalIDs.contains(entry.id) {
             download(
                 entry: entry,
                 feedBaseURL: feedBaseURL,
                 seriesTitle: seriesTitle,
                 server: server,
-                modelContext: modelContext
+                modelContext: modelContext,
+                feedOrderIndex: idx
             )
         }
     }
@@ -392,6 +396,12 @@ final class DownloadManager {
                     existing.fileSizeBytes = fileSize
                     if detectedPages > 0 { existing.totalPages = detectedPages }
                     existing.format = format
+                    if let orderIdx = job.feedOrderIndex {
+                        existing.feedOrderIndex = orderIdx
+                    }
+                    if !job.seriesTitle.isEmpty {
+                        existing.seriesTitle = job.seriesTitle
+                    }
                 } else {
                     let book = ComicBook(
                         remoteID: entry.id,
@@ -408,7 +418,8 @@ final class DownloadManager {
                         downloadURLString: downloadURL.absoluteString,
                         fileSizeBytes: fileSize,
                         totalPages: detectedPages,
-                        currentPage: max(0, (entry.lastReadPage ?? 1) - 1)
+                        currentPage: max(0, (entry.lastReadPage ?? 1) - 1),
+                        feedOrderIndex: job.feedOrderIndex
                     )
                     job.modelContext.insert(book)
                 }

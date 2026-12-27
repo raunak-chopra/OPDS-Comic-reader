@@ -180,6 +180,7 @@ struct OPDSBrowserView: View {
                 entry: entry,
                 feedBaseURL: currentBaseURL,
                 seriesTitle: title,
+                feedOrderIndex: bookEntries.firstIndex(where: { $0.id == entry.id }),
                 server: server,
                 existingBook: localBooks.first { $0.remoteID == entry.id },
                 onStreamNow: { book in
@@ -407,6 +408,7 @@ struct OPDSBrowserView: View {
                 entries.append(contentsOf: feed.entries.filter { !existingIDs.contains($0.id) })
             }
             nextPageURL = feed.nextPageURL
+            syncLocalFeedOrder()
 
             if searchTemplate == nil,
                let searchLink = feed.searchLink {
@@ -439,6 +441,38 @@ struct OPDSBrowserView: View {
         await loadFeed(url: url, reset: true)
     }
 
+    private func syncLocalFeedOrder() {
+        let lower = title.lowercased()
+        let isGenericShelf = isShowingSearchResults
+            || lower.contains("keep reading")
+            || lower.contains("on deck")
+            || lower.contains("latest")
+            || lower.contains("recently")
+            || lower.contains("search")
+        guard !isGenericShelf, !bookEntries.isEmpty else { return }
+
+        var changed = false
+        let localByRemoteID = Dictionary(
+            localBooks.map { ($0.remoteID, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        for (idx, entry) in bookEntries.enumerated() {
+            if let local = localByRemoteID[entry.id] {
+                if local.feedOrderIndex != idx {
+                    local.feedOrderIndex = idx
+                    changed = true
+                }
+                if !title.isEmpty && local.seriesTitle != title {
+                    local.seriesTitle = title
+                    changed = true
+                }
+            }
+        }
+        if changed {
+            try? modelContext.save()
+        }
+    }
+
     private func iconName(for title: String) -> String {
         let lower = title.lowercased()
         if lower.contains("keep reading") || lower.contains("continue") { return "book.open.fill" }
@@ -458,6 +492,7 @@ struct OPDSBookDetailSheet: View {
     let entry: OPDSEntry
     let feedBaseURL: URL
     let seriesTitle: String
+    let feedOrderIndex: Int?
     let server: OPDSServer
     let existingBook: ComicBook?
     let onStreamNow: (ComicBook) -> Void
@@ -600,7 +635,8 @@ struct OPDSBookDetailSheet: View {
                         feedBaseURL: feedBaseURL,
                         seriesTitle: seriesTitle,
                         server: server,
-                        modelContext: modelContext
+                        modelContext: modelContext,
+                        feedOrderIndex: feedOrderIndex
                     )
                 } label: {
                     Label("Download for Offline", systemImage: "arrow.down.circle")
@@ -621,6 +657,12 @@ struct OPDSBookDetailSheet: View {
             if let count = entry.pageCount, count > 0 {
                 existingBook.totalPages = count
             }
+            if let feedOrderIndex {
+                existingBook.feedOrderIndex = feedOrderIndex
+            }
+            if !seriesTitle.isEmpty {
+                existingBook.seriesTitle = seriesTitle
+            }
             try? modelContext.save()
             return existingBook
         }
@@ -637,7 +679,8 @@ struct OPDSBookDetailSheet: View {
             streamTemplateURLString: entry.pageStreamLink?.resolvedTemplateString(relativeTo: feedBaseURL),
             downloadURLString: entry.acquisitionLink?.resolvedURL(relativeTo: feedBaseURL)?.absoluteString,
             totalPages: entry.pageCount ?? 0,
-            currentPage: max(0, (entry.lastReadPage ?? 1) - 1)
+            currentPage: max(0, (entry.lastReadPage ?? 1) - 1),
+            feedOrderIndex: feedOrderIndex
         )
         modelContext.insert(book)
         try? modelContext.save()
