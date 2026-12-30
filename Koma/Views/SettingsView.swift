@@ -56,6 +56,12 @@ struct SettingsView: View {
                     }
                 }
 
+                Picker("Tap Zones", selection: $settings.tapZonePreset) {
+                    ForEach(TapZonePreset.allCases) { preset in
+                        Text(preset.rawValue).tag(preset)
+                    }
+                }
+
                 Toggle("First Page Solo in Spread Mode", isOn: $settings.coverPageSoloInDoubleMode)
                 Toggle("Smart Wide-Page Splash Detection", isOn: $settings.smartWidePageDetection)
                 Toggle("Center Spine Shadow on Spreads", isOn: $settings.showSpreadSpineShadow)

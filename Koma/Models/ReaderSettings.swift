@@ -43,6 +43,21 @@ enum PageTurnStyle: String, Codable, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+enum TapZonePreset: String, Codable, CaseIterable, Identifiable {
+    case standard = "Standard"
+    case tapAnywhereNext = "Tap Anywhere Next"
+    case swipeOnly = "Swipe Only"
+
+    var id: String { rawValue }
+    var shortLabel: String {
+        switch self {
+        case .standard: return "Standard"
+        case .tapAnywhereNext: return "Next"
+        case .swipeOnly: return "Swipe"
+        }
+    }
+}
+
 enum PageFitMode: String, Codable, CaseIterable, Identifiable {
     case fitScreen = "Fit Screen"
     case fitWidth = "Fit Width"
@@ -132,6 +147,9 @@ final class ReaderSettings {
     var pageTurnStyle: PageTurnStyle {
         didSet { defaults.set(pageTurnStyle.rawValue, forKey: "reader.pageTurnStyle") }
     }
+    var tapZonePreset: TapZonePreset {
+        didSet { defaults.set(tapZonePreset.rawValue, forKey: "reader.tapZonePreset") }
+    }
     var showSpreadSpineShadow: Bool {
         didSet { defaults.set(showSpreadSpineShadow, forKey: "reader.spreadSpineShadow") }
     }
@@ -202,6 +220,7 @@ final class ReaderSettings {
         self.direction = ReadingDirection(rawValue: defaults.string(forKey: "reader.direction") ?? "") ?? .leftToRight
         self.layout = ReadingLayout(rawValue: defaults.string(forKey: "reader.layout") ?? "") ?? .doublePage
         self.pageTurnStyle = PageTurnStyle(rawValue: defaults.string(forKey: "reader.pageTurnStyle") ?? "") ?? .slide
+        self.tapZonePreset = TapZonePreset(rawValue: defaults.string(forKey: "reader.tapZonePreset") ?? "") ?? .standard
         self.showSpreadSpineShadow = defaults.object(forKey: "reader.spreadSpineShadow") as? Bool ?? true
         self.pageFit = PageFitMode(rawValue: defaults.string(forKey: "reader.pageFit") ?? "") ?? .fitScreen
         self.colorFilter = ReaderColorFilter(rawValue: defaults.string(forKey: "reader.colorFilter") ?? "") ?? .none

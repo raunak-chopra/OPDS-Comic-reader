@@ -1,7 +1,18 @@
 import SwiftUI
 import SwiftData
 
+private struct RemoteShelfItem: Identifiable {
+    let id: String
+    let entry: OPDSEntry
+    let baseURL: URL
+    let seriesTitle: String
+    let serverID: UUID
+    let credentials: ServerCredentials
+    let isCompleted: Bool
+}
+
 struct ReadingNowView: View {
+    @Environment(\.modelContext) private var modelContext
     @Query(sort: \ComicBook.lastReadAt, order: .reverse) private var recentBooks: [ComicBook]
     @Query(sort: \ComicBook.addedAt, order: .reverse) private var addedBooks: [ComicBook]
     @Query(sort: \OPDSServer.createdAt, order: .reverse) private var servers: [OPDSServer]
@@ -9,6 +20,11 @@ struct ReadingNowView: View {
     let onOpenBook: (ComicBook) -> Void
     let onSelectServerTab: () -> Void
     var onSelectServer: ((UUID) -> Void)? = nil
+
+    @State private var remoteKeepReading: [RemoteShelfItem] = []
+    @State private var remoteOnDeck: [RemoteShelfItem] = []
+    @State private var isLoadingRemote = false
+    @State private var lastLoadedServerID: UUID? = nil
 
     private let downloadManager = DownloadManager.shared
 
@@ -40,6 +56,21 @@ struct ReadingNowView: View {
         addedBooks.filter { $0.isCompleted }.count
     }
 
+    private var visibleRemoteKeepReading: [RemoteShelfItem] {
+        let localActiveIDs = Set(continueReading.map(\.remoteID))
+        let localCompletedIDs = Set(addedBooks.filter(\.isCompleted).map(\.remoteID))
+        return remoteKeepReading.filter { !localActiveIDs.contains($0.id) && !localCompletedIDs.contains($0.id) }
+    }
+
+    private var visibleRemoteOnDeck: [RemoteShelfItem] {
+        let shownIDs = Set(
+            continueReading.map(\.remoteID) +
+            visibleRemoteKeepReading.map(\.id) +
+            addedBooks.filter(\.isCompleted).map(\.remoteID)
+        )
+        return remoteOnDeck.filter { !shownIDs.contains($0.id) }
+    }
+
     private var greetingText: String {
         let hour = Calendar.current.component(.hour, from: Date())
         switch hour {
@@ -48,6 +79,14 @@ struct ReadingNowView: View {
         case 17..<22: return "Good evening"
         default: return "Late night reading"
         }
+    }
+
+    private var hasAnyContent: Bool {
+        !continueReading.isEmpty ||
+        !recentlyDownloaded.isEmpty ||
+        !unreadBooks.isEmpty ||
+        !visibleRemoteKeepReading.isEmpty ||
+        !visibleRemoteOnDeck.isEmpty
     }
 
     var body: some View {
@@ -59,7 +98,7 @@ struct ReadingNowView: View {
                     activeDownloadsBanner
                 }
 
-                if continueReading.isEmpty && recentlyDownloaded.isEmpty && unreadBooks.isEmpty {
+                if !hasAnyContent {
                     emptyStateView
                 } else {
                     if let spotlightBook {
@@ -68,6 +107,14 @@ struct ReadingNowView: View {
 
                     if !secondaryReading.isEmpty {
                         shelfSection(title: "Continue Reading", books: secondaryReading)
+                    }
+
+                    if !visibleRemoteKeepReading.isEmpty {
+                        remoteShelfSection(title: "Keep Reading on Server", items: visibleRemoteKeepReading)
+                    }
+
+                    if !visibleRemoteOnDeck.isEmpty {
+                        remoteShelfSection(title: "On Deck", items: visibleRemoteOnDeck)
                     }
 
                     if !recentlyDownloaded.isEmpty {
@@ -85,6 +132,126 @@ struct ReadingNowView: View {
         }
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle("Reading Now")
+        .refreshable {
+            await loadRemoteShelves(force: true)
+        }
+        .task(id: servers.first?.id) {
+            await loadRemoteShelves(force: false)
+        }
+    }
+
+    // MARK: - Live Komga / OPDS Shelf Fetch
+
+    private func loadRemoteShelves(force: Bool) async {
+        guard let server = servers.first, let catalogURL = server.catalogURL else {
+            remoteKeepReading = []
+            remoteOnDeck = []
+            lastLoadedServerID = nil
+            return
+        }
+        if !force && lastLoadedServerID == server.id && (!remoteKeepReading.isEmpty || !remoteOnDeck.isEmpty) {
+            return
+        }
+
+        let creds = ServerCredentials(server: server)
+        let serverID = server.id
+        isLoadingRemote = true
+        defer { isLoadingRemote = false }
+
+        do {
+            let root = try await OPDSClient.shared.fetchFeed(url: catalogURL, credentials: creds)
+            guard !Task.isCancelled else { return }
+
+            let keepEntry = root.entries.first { entry in
+                let lower = entry.title.lowercased()
+                return !entry.isBook && (lower.contains("keep reading") || lower.contains("continue reading"))
+            }
+            let onDeckEntry = root.entries.first { entry in
+                let lower = entry.title.lowercased()
+                return !entry.isBook && (lower.contains("on deck") || lower.contains("latest books"))
+            }
+
+            async let keepItems = fetchRemoteItems(for: keepEntry, relativeTo: root.baseURL, serverID: serverID, credentials: creds)
+            async let deckItems = fetchRemoteItems(for: onDeckEntry, relativeTo: root.baseURL, serverID: serverID, credentials: creds)
+
+            let (loadedKeep, loadedDeck) = await (keepItems, deckItems)
+            guard !Task.isCancelled else { return }
+            remoteKeepReading = loadedKeep
+            remoteOnDeck = loadedDeck
+            lastLoadedServerID = serverID
+        } catch {
+            AppLogger.opds.debug("Homepage remote shelf fetch skipped: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    private func fetchRemoteItems(
+        for navEntry: OPDSEntry?,
+        relativeTo baseURL: URL,
+        serverID: UUID,
+        credentials: ServerCredentials
+    ) async -> [RemoteShelfItem] {
+        guard let navEntry,
+              let url = navEntry.navigationLink?.resolvedURL(relativeTo: baseURL) else {
+            return []
+        }
+        do {
+            let feed = try await OPDSClient.shared.fetchFeed(url: url, credentials: credentials)
+            return feed.entries
+                .filter { $0.isBook && $0.pageStreamLink != nil && ($0.pageCount ?? 0) > 0 }
+                .prefix(12)
+                .map { entry in
+                    let completed: Bool
+                    if let count = entry.pageCount, count > 0, let last = entry.lastReadPage, last >= count {
+                        completed = true
+                    } else {
+                        completed = false
+                    }
+                    return RemoteShelfItem(
+                        id: entry.id,
+                        entry: entry,
+                        baseURL: feed.baseURL,
+                        seriesTitle: navEntry.title,
+                        serverID: serverID,
+                        credentials: credentials,
+                        isCompleted: completed
+                    )
+                }
+        } catch {
+            return []
+        }
+    }
+
+    private func openRemoteItem(_ item: RemoteShelfItem) {
+        let entry = item.entry
+        if let existing = addedBooks.first(where: { $0.remoteID == entry.id }) {
+            if let streamURL = entry.pageStreamLink?.resolvedTemplateString(relativeTo: item.baseURL) {
+                existing.streamTemplateURLString = streamURL
+            }
+            if let count = entry.pageCount, count > 0 {
+                existing.totalPages = count
+            }
+            try? modelContext.save()
+            onOpenBook(existing)
+            return
+        }
+
+        let book = ComicBook(
+            remoteID: entry.id,
+            serverID: item.serverID,
+            title: entry.title,
+            seriesTitle: item.seriesTitle,
+            author: entry.author,
+            summary: entry.summary,
+            format: entry.detectedFormat,
+            remoteCoverURLString: entry.fullImageLink?.resolvedURL(relativeTo: item.baseURL)?.absoluteString,
+            streamTemplateURLString: entry.pageStreamLink?.resolvedTemplateString(relativeTo: item.baseURL),
+            downloadURLString: entry.acquisitionLink?.resolvedURL(relativeTo: item.baseURL)?.absoluteString,
+            totalPages: entry.pageCount ?? 0,
+            currentPage: max(0, (entry.lastReadPage ?? 1) - 1)
+        )
+        modelContext.insert(book)
+        try? modelContext.save()
+        onOpenBook(book)
     }
 
     // MARK: - Header & Stats Pills
@@ -103,6 +270,11 @@ struct ReadingNowView: View {
             }
 
             Spacer()
+
+            if isLoadingRemote && !hasAnyContent {
+                ProgressView()
+                    .scaleEffect(0.8)
+            }
 
             if !addedBooks.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -310,6 +482,103 @@ struct ReadingNowView: View {
                         } label: {
                             ComicCardView(book: book, credentials: credentials(for: book))
                                 .frame(width: 156)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 24)
+            }
+        }
+    }
+
+    private func remoteShelfSection(title: String, items: [RemoteShelfItem]) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text(title)
+                    .font(.title2.bold())
+                Text("LIVE")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Color.accentColor.opacity(0.16), in: Capsule())
+                Spacer()
+                Text("\(items.count)")
+                    .font(.caption.bold().monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
+            }
+            .padding(.horizontal, 24)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 18) {
+                    ForEach(items) { item in
+                        Button {
+                            openRemoteItem(item)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 8) {
+                                ZStack(alignment: .bottom) {
+                                    ComicCoverImage(
+                                        localURL: nil,
+                                        remoteURL: item.entry.thumbnailLink?.resolvedURL(relativeTo: item.baseURL),
+                                        credentials: item.credentials,
+                                        title: item.entry.title
+                                    )
+
+                                    VStack {
+                                        HStack {
+                                            Text("STREAM")
+                                                .font(.system(size: 9, weight: .bold))
+                                                .foregroundStyle(.white)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 3)
+                                                .background(.black.opacity(0.7), in: Capsule())
+                                            Spacer()
+                                            if item.isCompleted {
+                                                Image(systemName: "checkmark.circle.fill")
+                                                    .font(.callout.weight(.semibold))
+                                                    .foregroundStyle(.green)
+                                                    .padding(3)
+                                                    .background(.black.opacity(0.75), in: Circle())
+                                            }
+                                        }
+                                        .padding(7)
+                                        Spacer()
+                                    }
+
+                                    if let count = item.entry.pageCount, count > 0,
+                                       let last = item.entry.lastReadPage, last > 0, !item.isCompleted {
+                                        let frac = min(1.0, max(0.0, Double(last) / Double(count)))
+                                        GeometryReader { geo in
+                                            ZStack(alignment: .leading) {
+                                                Capsule().fill(.black.opacity(0.55))
+                                                Capsule().fill(Color.accentColor)
+                                                    .frame(width: max(6, geo.size.width * frac))
+                                            }
+                                        }
+                                        .frame(height: 5)
+                                        .padding(.horizontal, 8)
+                                        .padding(.bottom, 8)
+                                    }
+                                }
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.entry.title)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(2)
+                                        .multilineTextAlignment(.leading)
+
+                                    if let count = item.entry.pageCount, count > 0 {
+                                        Text("\(count) pages")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                            .frame(width: 156)
                         }
                         .buttonStyle(.plain)
                     }

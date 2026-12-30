@@ -23,6 +23,7 @@ struct OPDSBrowserView: View {
     @State private var pendingBookToOpen: ComicBook?
     @State private var showingEditServer = false
     @State private var didSaveServerEdit = false
+    @State private var hideRead = false
 
     private let downloadManager = DownloadManager.shared
     private let settings = ReaderSettings.shared
@@ -46,6 +47,21 @@ struct OPDSBrowserView: View {
 
     private var bookEntries: [OPDSEntry] {
         entries.filter { $0.isBook }
+    }
+
+    private var displayedBookEntries: [OPDSEntry] {
+        guard hideRead else { return bookEntries }
+        return bookEntries.filter { entry in
+            let localBook = localBooks.first { $0.remoteID == entry.id }
+            return !isEntryCompleted(entry, localBook: localBook)
+        }
+    }
+
+    private var unreadBooksCount: Int {
+        bookEntries.filter { entry in
+            let localBook = localBooks.first { $0.remoteID == entry.id }
+            return !isEntryCompleted(entry, localBook: localBook)
+        }.count
     }
 
     private var downloadableBooksCount: Int {
@@ -89,7 +105,26 @@ struct OPDSBrowserView: View {
                             navigationSection
                         }
                         if !bookEntries.isEmpty {
-                            booksGridSection
+                            if displayedBookEntries.isEmpty && hideRead {
+                                VStack(spacing: 12) {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.system(size: 40))
+                                        .foregroundStyle(.green)
+                                    Text("You're all caught up!")
+                                        .font(.headline)
+                                    Text("All \(bookEntries.count) issues here are marked as read.")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                    Button("Show Read Issues") {
+                                        hideRead = false
+                                    }
+                                    .buttonStyle(.bordered)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 40)
+                            } else {
+                                booksGridSection
+                            }
                         }
                         if let nextPageURL {
                             HStack {
@@ -134,6 +169,41 @@ struct OPDSBrowserView: View {
                         )
                     } label: {
                         Label("Download All (\(downloadableBooksCount))", systemImage: "arrow.down.circle.fill")
+                    }
+                }
+
+                if !bookEntries.isEmpty {
+                    Menu {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.18)) {
+                                hideRead.toggle()
+                            }
+                        } label: {
+                            Label(
+                                hideRead ? "Show Read Issues" : "Hide Read Issues",
+                                systemImage: hideRead ? "eye" : "eye.slash"
+                            )
+                        }
+
+                        Divider()
+
+                        if unreadBooksCount > 0 {
+                            Button {
+                                markAllBooks(read: true)
+                            } label: {
+                                Label("Mark All Read (\(unreadBooksCount))", systemImage: "checkmark.circle.fill")
+                            }
+                        }
+
+                        if unreadBooksCount < bookEntries.count {
+                            Button {
+                                markAllBooks(read: false)
+                            } label: {
+                                Label("Mark All Unread", systemImage: "circle")
+                            }
+                        }
+                    } label: {
+                        Label("Feed Options", systemImage: hideRead ? "line.3.horizontal.decrease.circle.fill" : "ellipsis.circle")
                     }
                 }
 
@@ -306,7 +376,7 @@ struct OPDSBrowserView: View {
             columns: [GridItem(.adaptive(minimum: settings.gridDensity.minItemWidth, maximum: 260), spacing: 20, alignment: .top)],
             spacing: 24
         ) {
-            ForEach(bookEntries) { entry in
+            ForEach(displayedBookEntries) { entry in
                 let localBook = localBooks.first { $0.remoteID == entry.id }
                 let dlProgress = downloadManager.progress(for: entry.id)
                 let isRead = isEntryCompleted(entry, localBook: localBook)
@@ -498,6 +568,13 @@ struct OPDSBrowserView: View {
             return true
         }
         return false
+    }
+
+    private func markAllBooks(read: Bool) {
+        for entry in bookEntries {
+            let existing = localBooks.first { $0.remoteID == entry.id }
+            toggleReadStatus(for: entry, existing: existing, markRead: read)
+        }
     }
 
     private func toggleReadStatus(for entry: OPDSEntry, existing: ComicBook?, markRead: Bool) {

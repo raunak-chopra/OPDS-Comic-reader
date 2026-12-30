@@ -292,12 +292,13 @@ struct ComicReaderView: View {
                     backgroundColor: settings.background.uiColor,
                     focusRectNormalized: activeFocusRect,
                     onTapZone: { zone in
-                        switch zone {
-                        case .center:
+                        if zone == .center || settings.tapZonePreset == .swipeOnly {
                             toggleHUD()
-                        case .left:
+                        } else if settings.tapZonePreset == .tapAnywhereNext {
+                            stepGuidedForward()
+                        } else if zone == .left {
                             if effectiveDirection == .rightToLeft { stepGuidedForward() } else { stepGuidedBackward() }
-                        case .right:
+                        } else {
                             if effectiveDirection == .rightToLeft { stepGuidedBackward() } else { stepGuidedForward() }
                         }
                     }
@@ -617,6 +618,18 @@ struct ComicReaderView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
+                    Text("Tap Zones")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Picker("Tap Zones", selection: $settings.tapZonePreset) {
+                        ForEach(TapZonePreset.allCases) { preset in
+                            Text(preset.shortLabel).tag(preset)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
                     Text("Page Fit")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
@@ -833,6 +846,14 @@ struct ComicReaderView: View {
     }
 
     private func handleTapZone(_ zone: TapZone, doubleSpread: Bool) {
+        if zone == .center || settings.tapZonePreset == .swipeOnly {
+            toggleHUD()
+            return
+        }
+        if settings.tapZonePreset == .tapAnywhereNext {
+            stepSpreadForward(doubleSpread: doubleSpread)
+            return
+        }
         switch zone {
         case .center:
             toggleHUD()
