@@ -311,8 +311,14 @@ struct LibraryView: View {
 
 private struct ComicBookContextMenu: View {
     @Environment(\.modelContext) private var modelContext
+    @Query private var servers: [OPDSServer]
     let book: ComicBook
     let onOpenBook: (ComicBook) -> Void
+
+    private var credentials: ServerCredentials? {
+        guard let sid = book.serverID, let server = servers.first(where: { $0.id == sid }) else { return nil }
+        return ServerCredentials(server: server)
+    }
 
     var body: some View {
         Button {
@@ -323,27 +329,21 @@ private struct ComicBookContextMenu: View {
 
         if book.isCompleted {
             Button {
-                book.isCompleted = false
-                book.currentPage = 0
-                saveContext()
+                book.applyReadStatus(completed: false, credentials: credentials, modelContext: modelContext)
             } label: {
                 Label("Mark as Unread", systemImage: "circle")
             }
         } else {
             Button {
-                book.isCompleted = true
-                if book.totalPages > 0 { book.currentPage = book.totalPages - 1 }
-                saveContext()
+                book.applyReadStatus(completed: true, credentials: credentials, modelContext: modelContext)
             } label: {
-                Label("Mark as Completed", systemImage: "checkmark.circle")
+                Label("Mark as Read", systemImage: "checkmark.circle.fill")
             }
         }
 
-        if book.currentPage > 0 {
+        if book.currentPage > 0 && !book.isCompleted {
             Button {
-                book.currentPage = 0
-                book.isCompleted = false
-                saveContext()
+                book.applyReadStatus(completed: false, credentials: credentials, modelContext: modelContext)
             } label: {
                 Label("Reset Progress", systemImage: "arrow.counterclockwise")
             }
@@ -475,17 +475,11 @@ private struct SeriesDetailView: View {
 
     private func markAllCompleted(_ completed: Bool) {
         for book in books {
-            book.isCompleted = completed
-            if completed {
-                if book.totalPages > 0 { book.currentPage = book.totalPages - 1 }
-            } else {
-                book.currentPage = 0
-            }
-        }
-        do {
-            try modelContext.save()
-        } catch {
-            AppLogger.storage.error("Failed updating series completion: \(error.localizedDescription, privacy: .public)")
+            book.applyReadStatus(
+                completed: completed,
+                credentials: credentials(for: book),
+                modelContext: modelContext
+            )
         }
     }
 

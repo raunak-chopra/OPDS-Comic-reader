@@ -1,4 +1,5 @@
 import Foundation
+import SwiftData
 
 /// Syncs reading progress back to Komga's REST API (`PATCH /api/v1/books/{bookId}/read-progress`)
 /// whenever the user turns pages or finishes a comic, matching Panels+ two-way sync.
@@ -26,7 +27,10 @@ actor KomgaSyncService {
     /// Extracts the Komga book ID from either an OPDS-PSE stream URL or acquisition URL.
     /// Example: `http://host:25600/opds/v1.2/books/0ABC123XYZ/pages/{pageNumber}` -> `0ABC123XYZ`
     nonisolated static func extractKomgaBookID(from book: ComicBook) -> String? {
-        let candidates = [book.streamTemplateURLString, book.downloadURLString, book.remoteCoverURLString]
+        extractKomgaBookID(from: [book.streamTemplateURLString, book.downloadURLString, book.remoteCoverURLString])
+    }
+
+    nonisolated static func extractKomgaBookID(from candidates: [String?]) -> String? {
         let pattern = #"/books/([^/\?]+)"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
 
@@ -104,6 +108,56 @@ actor KomgaSyncService {
         }
     }
 
+    /// Immediately marks a book as Read (`PATCH` completed=true) or Unread (`DELETE` read-progress) on Komga.
+    func setReadStatus(
+        bookID: UUID,
+        komgaBookID: String,
+        serverOrigin: String,
+        completed: Bool,
+        totalPages: Int,
+        credentials: ServerCredentials?
+    ) async {
+        pendingTasks[bookID]?.cancel()
+        pendingTasks[bookID] = nil
+        pendingPayloads[bookID] = nil
+
+        if completed {
+            let payload = PendingPayload(
+                komgaBookID: komgaBookID,
+                serverOrigin: serverOrigin,
+                pageOneBased: max(1, totalPages),
+                completed: true,
+                credentials: credentials
+            )
+            await sendProgress(payload)
+        } else {
+            await clearProgress(komgaBookID: komgaBookID, serverOrigin: serverOrigin, credentials: credentials)
+        }
+    }
+
+    private func clearProgress(
+        komgaBookID: String,
+        serverOrigin: String,
+        credentials: ServerCredentials?
+    ) async {
+        let trimmed = serverOrigin.hasSuffix("/") ? String(serverOrigin.dropLast()) : serverOrigin
+        guard let encodedID = komgaBookID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+              let url = URL(string: "\(trimmed)/api/v1/books/\(encodedID)/read-progress") else { return }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "DELETE"
+        credentials?.applyAuth(to: &request)
+
+        do {
+            let (_, response) = try await session.data(for: request)
+            if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode), http.statusCode != 404 {
+                AppLogger.sync.warning("Komga clear-progress returned HTTP \(http.statusCode) for book \(komgaBookID, privacy: .public)")
+            }
+        } catch {
+            AppLogger.sync.debug("Komga clear-progress skipped/failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
     private func sendProgress(_ item: PendingPayload) async {
         let trimmed = item.serverOrigin.hasSuffix("/") ? String(item.serverOrigin.dropLast()) : item.serverOrigin
         guard let encodedID = item.komgaBookID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
@@ -127,6 +181,44 @@ actor KomgaSyncService {
             }
         } catch {
             AppLogger.sync.debug("Komga progress sync skipped/failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+}
+
+extension ComicBook {
+    /// Updates local read/unread state and syncs immediately to Komga when enabled.
+    @MainActor
+    func applyReadStatus(completed: Bool, credentials: ServerCredentials?, modelContext: ModelContext) {
+        self.isCompleted = completed
+        if completed {
+            if self.totalPages > 0 { self.currentPage = self.totalPages - 1 }
+            self.lastReadAt = .now
+        } else {
+            self.currentPage = 0
+            self.lastReadAt = nil
+        }
+        do {
+            try modelContext.save()
+        } catch {
+            AppLogger.storage.error("Failed saving read status: \(error.localizedDescription, privacy: .public)")
+        }
+
+        guard ReaderSettings.shared.komgaProgressSyncEnabled,
+              let komgaBookID = KomgaSyncService.extractKomgaBookID(from: self),
+              let origin = KomgaSyncService.extractBaseOrigin(from: self.streamTemplateURLString ?? self.downloadURLString) else {
+            return
+        }
+        let bookID = self.id
+        let pages = self.totalPages
+        Task {
+            await KomgaSyncService.shared.setReadStatus(
+                bookID: bookID,
+                komgaBookID: komgaBookID,
+                serverOrigin: origin,
+                completed: completed,
+                totalPages: pages,
+                credentials: credentials
+            )
         }
     }
 }

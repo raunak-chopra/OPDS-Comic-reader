@@ -110,10 +110,11 @@ struct ComicCardView: View {
                         Spacer()
                         if book.isCompleted {
                             Image(systemName: "checkmark.circle.fill")
-                                .font(.caption.weight(.semibold))
+                                .font(.callout.weight(.semibold))
                                 .foregroundStyle(.green)
-                                .padding(4)
-                                .background(.black.opacity(0.65), in: Circle())
+                                .padding(3)
+                                .background(.black.opacity(0.75), in: Circle())
+                                .accessibilityLabel("Read")
                         }
                     }
                     .padding(7)

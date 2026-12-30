@@ -38,6 +38,7 @@ struct ComicReaderView: View {
     @State private var screenBrightness: CGFloat = UIScreen.main.brightness
     @State private var originalBrightness: CGFloat? = nil
     @State private var didAdjustBrightness = false
+    @State private var skipNextSaveOnDisappear = false
 
     private var totalPages: Int {
         provider?.pageCount ?? max(book.totalPages, 1)
@@ -161,13 +162,16 @@ struct ComicReaderView: View {
         .onDisappear {
             hudHideTask?.cancel()
             hudHideTask = nil
-            saveProgress(immediateSync: true)
+            if !skipNextSaveOnDisappear {
+                saveProgress(immediateSync: true)
+            }
+            skipNextSaveOnDisappear = false
             if didAdjustBrightness, let originalBrightness {
                 UIScreen.main.brightness = originalBrightness
             }
         }
         .onChange(of: scenePhase) { _, newPhase in
-            if newPhase == .inactive || newPhase == .background {
+            if (newPhase == .inactive || newPhase == .background) && !skipNextSaveOnDisappear {
                 saveProgress(immediateSync: true)
             }
         }
@@ -682,6 +686,31 @@ struct ComicReaderView: View {
                     }
                     .foregroundStyle(.secondary)
                 }
+
+                Divider()
+
+                Button {
+                    let targetState = !book.isCompleted
+                    book.applyReadStatus(completed: targetState, credentials: credentials, modelContext: modelContext)
+                    if targetState {
+                        skipNextSaveOnDisappear = false
+                        if totalPages > 0 { currentPageIndex = totalPages - 1 }
+                    } else {
+                        skipNextSaveOnDisappear = true
+                        currentPageIndex = 0
+                        verticalScrollTarget = 0
+                    }
+                } label: {
+                    Label(
+                        book.isCompleted ? "Marked as Read (Tap to Unread)" : "Mark Issue as Read",
+                        systemImage: book.isCompleted ? "checkmark.circle.fill" : "checkmark.circle"
+                    )
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(book.isCompleted ? .green : .primary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+                }
+                .buttonStyle(.bordered)
             }
             .padding(20)
         }
@@ -720,6 +749,7 @@ struct ComicReaderView: View {
         guidedPanelIndex = 0
         guidedShowFullPage = false
         landOnLastPanelNext = false
+        skipNextSaveOnDisappear = false
         currentPageIndex = min(max(0, book.currentPage), max(book.totalPages - 1, 0))
         showHUD = true
         let snapshot = ComicPageProviderFactory.BookSourceSnapshot(
@@ -888,6 +918,7 @@ struct ComicReaderView: View {
     }
 
     private func applyPageChange(to target: Int) {
+        skipNextSaveOnDisappear = false
         if settings.pageTurnStyle == .instant {
             var transaction = Transaction()
             transaction.disablesAnimations = true

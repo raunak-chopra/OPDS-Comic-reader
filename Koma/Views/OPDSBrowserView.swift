@@ -309,6 +309,7 @@ struct OPDSBrowserView: View {
             ForEach(bookEntries) { entry in
                 let localBook = localBooks.first { $0.remoteID == entry.id }
                 let dlProgress = downloadManager.progress(for: entry.id)
+                let isRead = isEntryCompleted(entry, localBook: localBook)
 
                 Button {
                     selectedBookEntry = entry
@@ -323,7 +324,7 @@ struct OPDSBrowserView: View {
                             )
 
                             VStack {
-                                HStack {
+                                HStack(spacing: 4) {
                                     Text(entry.detectedFormat.displayBadge)
                                         .font(.system(size: 10, weight: .bold))
                                         .foregroundStyle(.white)
@@ -336,7 +337,7 @@ struct OPDSBrowserView: View {
                                     if let localBook, localBook.isDownloaded {
                                         Image(systemName: "arrow.down.circle.fill")
                                             .font(.caption)
-                                            .foregroundStyle(.green)
+                                            .foregroundStyle(.white)
                                             .padding(4)
                                             .background(.black.opacity(0.7), in: Circle())
                                     } else if let dlProgress {
@@ -346,6 +347,15 @@ struct OPDSBrowserView: View {
                                             .scaleEffect(0.75)
                                             .padding(4)
                                             .background(.black.opacity(0.7), in: Circle())
+                                    }
+
+                                    if isRead {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .font(.callout.weight(.semibold))
+                                            .foregroundStyle(.green)
+                                            .padding(3)
+                                            .background(.black.opacity(0.78), in: Circle())
+                                            .accessibilityLabel("Read")
                                     }
                                 }
                                 .padding(7)
@@ -382,6 +392,13 @@ struct OPDSBrowserView: View {
                     }
                 }
                 .buttonStyle(.plain)
+                .contextMenu {
+                    Button {
+                        toggleReadStatus(for: entry, existing: localBook, markRead: !isRead)
+                    } label: {
+                        Label(isRead ? "Mark as Unread" : "Mark as Read", systemImage: isRead ? "circle" : "checkmark.circle.fill")
+                    }
+                }
             }
         }
     }
@@ -473,6 +490,43 @@ struct OPDSBrowserView: View {
         }
     }
 
+    private func isEntryCompleted(_ entry: OPDSEntry, localBook: ComicBook?) -> Bool {
+        if let localBook {
+            return localBook.isCompleted
+        }
+        if let count = entry.pageCount, count > 0, let last = entry.lastReadPage, last >= count {
+            return true
+        }
+        return false
+    }
+
+    private func toggleReadStatus(for entry: OPDSEntry, existing: ComicBook?, markRead: Bool) {
+        let target: ComicBook
+        if let existing {
+            target = existing
+        } else {
+            let orderIdx = bookEntries.firstIndex(where: { $0.id == entry.id })
+            let newBook = ComicBook(
+                remoteID: entry.id,
+                serverID: server.id,
+                title: entry.title,
+                seriesTitle: title,
+                author: entry.author,
+                summary: entry.summary,
+                format: entry.detectedFormat,
+                remoteCoverURLString: entry.fullImageLink?.resolvedURL(relativeTo: currentBaseURL)?.absoluteString,
+                streamTemplateURLString: entry.pageStreamLink?.resolvedTemplateString(relativeTo: currentBaseURL),
+                downloadURLString: entry.acquisitionLink?.resolvedURL(relativeTo: currentBaseURL)?.absoluteString,
+                totalPages: entry.pageCount ?? 0,
+                currentPage: max(0, (entry.lastReadPage ?? 1) - 1),
+                feedOrderIndex: orderIdx
+            )
+            modelContext.insert(newBook)
+            target = newBook
+        }
+        target.applyReadStatus(completed: markRead, credentials: credentials, modelContext: modelContext)
+    }
+
     private func iconName(for title: String) -> String {
         let lower = title.lowercased()
         if lower.contains("keep reading") || lower.contains("continue") { return "book.open.fill" }
@@ -499,6 +553,7 @@ struct OPDSBookDetailSheet: View {
     let onOpenDownloaded: (ComicBook) -> Void
 
     private let downloadManager = DownloadManager.shared
+    @State private var readOverride: Bool? = nil
 
     var body: some View {
         NavigationStack {
@@ -646,6 +701,36 @@ struct OPDSBookDetailSheet: View {
                 }
                 .buttonStyle(.bordered)
             }
+
+            let isCurrentlyRead: Bool = {
+                if let readOverride { return readOverride }
+                if let existingBook { return existingBook.isCompleted }
+                if let count = entry.pageCount, count > 0, let last = entry.lastReadPage, last >= count {
+                    return true
+                }
+                return false
+            }()
+
+            Button {
+                let newState = !isCurrentlyRead
+                let target = upsertStreamableBook()
+                target.applyReadStatus(
+                    completed: newState,
+                    credentials: ServerCredentials(server: server),
+                    modelContext: modelContext
+                )
+                readOverride = newState
+            } label: {
+                Label(
+                    isCurrentlyRead ? "Read — Mark as Unread" : "Mark as Read",
+                    systemImage: isCurrentlyRead ? "checkmark.circle.fill" : "checkmark.circle"
+                )
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(isCurrentlyRead ? .green : .primary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
+            }
+            .buttonStyle(.bordered)
         }
     }
 
